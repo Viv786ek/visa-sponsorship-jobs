@@ -1,259 +1,368 @@
-# Architecture
+# VP AI Job Copilot — Architecture & Project Handoff
 
-## 1. High-Level Design (HLD)
+> **A practical map of what exists today:** product capabilities, runtime components, data flows, AI boundaries, verification, and how to bring the project back up.
+
+| At a glance | Current implementation |
+|---|---|
+| Product | Resume-aware job discovery, matching, document drafting, and application tracking |
+| Runtime | Next.js web app + NestJS REST API + separate NestJS BullMQ worker |
+| Persistence | PostgreSQL via Prisma; Redis for queues/cache/quotas; S3-compatible object storage |
+| AI | Optional multi-provider LLM gateway, deterministic fallbacks, optional embeddings |
+| RAG | **Not implemented** |
+| Evals | Unit tests and CI checks exist; **no dedicated LLM evaluation harness** |
+
+## 1. System map
+
+The diagram shows both supported web editions. In **server mode**, the web app talks to the API. In **local mode** (the GitHub Pages edition), the app runs its lightweight backend in the browser and reads the harvested public job index.
 
 ```mermaid
+%%{init: {"theme":"base","themeVariables":{"primaryColor":"#eef2ff","primaryTextColor":"#172554","primaryBorderColor":"#6366f1","lineColor":"#64748b","secondaryColor":"#ecfeff","tertiaryColor":"#f0fdf4","fontFamily":"Inter, ui-sans-serif, system-ui"}}}%%
 flowchart LR
-  subgraph Client
-    U[Browser<br/>Next.js 14 App Router<br/>React Query + ShadCN]
-    EXT[Browser extension / bookmarklet<br/>(posts page HTML)]
+  subgraph CLIENT["01 · Candidate experience"]
+    direction TB
+    PERSON["Candidate<br/>browser"]
+    WEB["Next.js 14 · React 18<br/>App Router · Tailwind · UI components"]
+    AUTH["Auth.js v5<br/>session · optional Google/GitHub OAuth"]
+    LOCAL["Local edition<br/>browser backend · localStorage<br/>harvested job index"]
+    PERSON --> WEB
+    WEB --> AUTH
+    WEB -. "GitHub Pages build" .-> LOCAL
   end
 
-  subgraph Vercel
-    WEB[Next.js server<br/>Auth.js v5 (JWT sessions)]
+  subgraph APP["02 · Application services"]
+    direction TB
+    API["NestJS 10 API<br/>REST · /api/v1 · Zod validation · JWT"]
+    QUEUES["BullMQ queues<br/>resume · jobs · pipeline · notifications"]
+    WORKER["NestJS worker<br/>resume · discovery · analysis · drafts · reminders"]
+    SHARED["Shared TypeScript domain<br/>schemas · parsing · skills · matching · guardrails"]
+    API -->|"enqueue work"| QUEUES
+    QUEUES -->|"Redis-backed jobs"| WORKER
+    API --- SHARED
+    WORKER --- SHARED
   end
 
-  subgraph "Render / Railway"
-    API[NestJS API<br/>REST /api/v1]
-    WRK[NestJS Worker<br/>BullMQ processors + schedulers]
+  subgraph DATA["03 · Data & files"]
+    direction TB
+    DB[("PostgreSQL · Prisma<br/>users · resumes · jobs · matches · applications")]
+    REDIS[("Redis<br/>BullMQ · AI response cache · quotas")]
+    OBJECTS[("S3-compatible storage<br/>MinIO locally · S3 / R2 in deployment")]
   end
 
-  subgraph Data
-    PG[(Neon PostgreSQL<br/>Prisma)]
-    RD[(Redis<br/>queues + cache + quotas)]
-    S3[(S3-compatible storage<br/>resumes + DOCX exports)]
+  subgraph INTEL["04 · AI and matching"]
+    direction TB
+    GATEWAY["AI gateway<br/>provider order · JSON schema validation<br/>one repair attempt · usage tracking"]
+    MODELS["Optional chat providers<br/>OpenAI · Anthropic · Gemini · OpenAI-compatible local"]
+    VECTORS["Optional embeddings<br/>profile + job vectors"]
+    SCORE["Deterministic match scorer<br/>skill · experience · title · location/visa<br/>+ optional cosine similarity"]
+    GATEWAY --> MODELS
+    GATEWAY --> VECTORS
+    SCORE --- SHARED
   end
 
-  subgraph AI["AI layer (provider router)"]
-    OA[OpenAI<br/>chat + embeddings]
-    AN[Anthropic Claude]
-    GM[Google Gemini]
+  subgraph DISCOVERY["05 · Job discovery & automation"]
+    direction TB
+    SOURCES["Public job sources<br/>ATS boards · job feeds · keyed aggregators"]
+    CONNECTORS["@copilot/connectors<br/>fetch · normalize · deduplicate"]
+    N8N["Optional n8n workflows<br/>schedules · webhook routing · email delivery"]
+    SOURCES --> CONNECTORS
   end
 
-  subgraph Automation
-    N8N[n8n<br/>schedules, digests,<br/>follow-ups, email]
-  end
+  WEB -->|"Bearer JWT · server edition"| API
+  AUTH -->|"OAuth identity exchange"| API
+  API --> DB
+  API --> REDIS
+  API --> OBJECTS
+  WORKER --> DB
+  WORKER --> OBJECTS
+  WORKER --> GATEWAY
+  API --> GATEWAY
+  VECTORS -. "vectors stored as PostgreSQL arrays" .-> DB
+  WORKER --> CONNECTORS
+  CONNECTORS -->|"normalized jobs"| WORKER
+  N8N -->|"internal key · /internal/*"| API
+  API -. "configured outbound webhooks" .-> N8N
 
-  subgraph Sources["Job sources"]
-    APIS[Remotive · RemoteOK · Adzuna]
-    ATS[Greenhouse · Lever · Ashby<br/>career pages]
-    IMP[URL / paste import<br/>LinkedIn · Naukri · Indeed · Wellfound<br/>Instahyre · Hirist · Foundit]
-  end
-
-  U --> WEB
-  U -- Bearer JWT --> API
-  EXT --> API
-  WEB -- OAuth exchange (x-internal-key) --> API
-  API --> PG & RD & S3
-  API -- enqueue --> RD
-  RD -- consume --> WRK
-  WRK --> PG & S3
-  WRK --> OA & AN & GM
-  API --> OA & AN & GM
-  WRK --> APIS & ATS
-  API --> IMP
-  N8N -- x-internal-key --> API
-  API -- events --> N8N
+  classDef client fill:#eff6ff,stroke:#3b82f6,color:#172554,stroke-width:1.5px
+  classDef app fill:#eef2ff,stroke:#6366f1,color:#312e81,stroke-width:1.5px
+  classDef data fill:#ecfdf5,stroke:#10b981,color:#064e3b,stroke-width:1.5px
+  classDef ai fill:#faf5ff,stroke:#a855f7,color:#581c87,stroke-width:1.5px
+  classDef ext fill:#fff7ed,stroke:#f97316,color:#7c2d12,stroke-width:1.5px
+  class PERSON,WEB,AUTH,LOCAL client
+  class API,QUEUES,WORKER,SHARED app
+  class DB,REDIS,OBJECTS data
+  class GATEWAY,MODELS,VECTORS,SCORE ai
+  class SOURCES,CONNECTORS,N8N ext
 ```
 
-### Components
+### Reading the diagram
 
-| Layer | Responsibility | Tech |
+- **The API and worker are separate processes**, but they share Nest modules and the same domain packages. The API handles interactive requests; the worker handles queued or scheduled work.
+- **PostgreSQL is the source of truth.** Redis is infrastructure for queues, caches, and monthly AI quotas; it is not the primary database.
+- **Original resumes and rendered documents are object files**, referenced from database records by storage keys.
+- **Job connectors are adapters, not an external scraping service.** They collect from public job feeds/ATS endpoints and supported career-page paths; user-initiated imports are separate from automated crawling.
+- **n8n is optional orchestration.** Business logic stays in the API/worker; workflows call internal endpoints and can route configured events to email.
+- Dashed connections indicate optional/configured paths. In particular, AI providers, embeddings, n8n, and the static local edition are not prerequisites for every server-mode feature.
+
+## 2. Technology stack
+
+| Area | Technologies in this repository | What they do |
 |---|---|---|
-| Frontend | Landing, auth, dashboard, job feed, JD analyzer, resume manager, document viewer, tracker | Next.js 14, React 18, TypeScript, Tailwind, ShadCN, React Query, Recharts |
-| Auth | Email/password + Google/GitHub OAuth. Auth.js holds the session; the API issues its own JWT | Auth.js v5, `@nestjs/jwt`, bcrypt |
-| API | Stateless REST, validation, authorization, orchestration | NestJS 10, zod, Swagger, Helmet, Throttler, Pino |
-| Worker | Resume parsing, job ingestion, JD analysis, match fan-out, document generation, schedules | BullMQ (same codebase, separate process) |
-| AI layer | Provider routing + fallback, JSON-schema validated output with self-repair, prompt-hash caching, quotas, token accounting | OpenAI, Anthropic, Gemini SDKs |
-| Matching engine | Deterministic, explainable 0–100 score + ATS score | Pure TS (`matching.engine.ts`), embeddings optional |
-| Data | Relational core, arrays for skills (GIN-indexed), JSON for AI artifacts | PostgreSQL (Neon), Prisma 5 |
-| Cache | AI responses (7d), embeddings (30d), dashboard (5 min), quotas, rate counters | Redis |
-| Storage | Original resumes, generated DOCX; private bucket, presigned GETs (5 min) | S3 / R2 / MinIO |
-| Workflows | Time-based and channel-based automation; owns *when* and *how to deliver*, never business logic | n8n |
+| Workspace | Node.js 20+, TypeScript 5.6, npm workspaces, Turborepo | Builds and coordinates `apps/*` and `packages/*` |
+| Web | Next.js 14, React 18, Auth.js v5, Tailwind CSS 3, Radix UI, TanStack Query, Recharts | App screens, auth session, API client, client-side data and charts |
+| API | NestJS 10, Express, JWT, Zod, Swagger, Helmet, throttling, Pino | REST endpoints, authentication/authorization, validation, API docs, logging |
+| Worker | NestJS worker entry point, BullMQ 5, Redis 7 | Asynchronous resume processing, job discovery/analysis, document drafts, reminders |
+| Database | PostgreSQL 16 locally / PostgreSQL-compatible Neon, Prisma 5 | Relational application data, migrations, typed database access |
+| File storage | S3 API, MinIO locally; AWS S3 or Cloudflare R2-compatible deployments | Private resume uploads and generated DOCX files |
+| AI providers | OpenAI, Anthropic, Google Gemini, OpenAI-compatible endpoints such as Ollama/LM Studio | Optional structured extraction, analysis, writing, and (where supported) embeddings |
+| Shared domain | `@copilot/shared`, TypeScript, Zod | Reused schemas, skill normalization, deterministic parsing/scoring, prompts, templates, guardrails |
+| Job ingestion | `@copilot/connectors` | ATS/job-feed adapters, company data, enrichment, harvesting/discovery CLIs |
+| Workflow automation | n8n 1.64.3, five importable workflow definitions | Optional scheduled searches, follow-up workflow, notification/email routing |
+| CI | GitHub Actions | Builds packages, generates Prisma client, checks migrations/types/tests, builds API and web |
 
-### Key design decisions
+The local infrastructure definition is [docker-compose.yml](../infra/docker-compose.yml); validated environment variables and provider defaults are defined in [.env.example](../.env.example) and [env.ts](../apps/api/src/config/env.ts).
 
-1. **LLMs extract, code decides.** The LLM turns unstructured text into structured data (skills, years, keywords). The match score itself is computed deterministically, so it's reproducible, explainable in the UI, unit-tested, and costs nothing to recompute for every user × job pair.
-2. **Honesty is enforced in code, not just prompts.** `documents/guardrails.ts` diff-checks every tailored resume against the parsed source: unknown skills, roles, projects and invented metrics are removed and reported to the user.
-3. **API owns logic, n8n owns orchestration.** Workflows call thin `/internal/*` endpoints. Swapping n8n for Temporal or cron later doesn't touch business rules.
-4. **One codebase, two processes.** API and worker share modules but scale independently (`main.ts` vs `worker.ts`).
-5. **Compliant sourcing.** Public, documented APIs and ATS board feeds are crawled. LinkedIn/Naukri/Indeed/etc. are supported via user-initiated import (URL → schema.org `JobPosting` JSON-LD, pasted text, or the HTML of a page the user is already viewing). No logged-in scraping, no ToS violations, no account bans for users.
-6. **Provider-agnostic AI.** Any of the three providers can be primary; failures fall through the chain automatically.
+## 3. Product capabilities and implementation status
 
----
+| Capability | What the project does | Status / important boundary |
+|---|---|---|
+| Resume intake | PDF/DOCX upload or pasted profile; extract text; derive profile, skills, experience, and resume-health report | Implemented; asynchronous server processing; deterministic parser remains available without an LLM |
+| Job discovery | Search supported public ATS boards/job feeds, optional keyed sources, and supported career pages; URL/text import is also available | Implemented; provider coverage depends on source availability and optional API keys |
+| Job description analysis | Extract role, skill requirements, experience, keywords, work mode, and visa-related signals | LLM-assisted when configured; deterministic heuristic fallback |
+| Candidate/job matching | Explainable 0–100 score, score breakdown, missing skills/keywords, ATS keyword score | Deterministic and tested; embeddings add an optional semantic component |
+| Resume tailoring | Generate a job-specific resume and compare ATS keyword coverage before/after | LLM-assisted or deterministic fallback; code-level honesty guardrails remove unsupported claims |
+| Application materials | Cover letters, recruiter outreach/follow-ups, interview preparation, and DOCX export | Implemented through document generation flows; provider availability affects generation quality |
+| Application tracking | Draft/applied/interview/offer/rejected states, timeline, interview records, follow-up reminders | Implemented; user remains responsible for reviewing and submitting applications |
+| Dashboard and insights | Resume health, match/application signals, skill gaps, and activity views | Implemented in app screens and API modules |
+| Local browser edition | Static/GitHub Pages edition uses a harvested job index and stores workspace data in that browser | Implemented separately from server mode; optional browser Gemini use sends prompts to Google |
 
-## 2. Low-Level Design (LLD)
-
-### Backend module map (`apps/api/src`)
-
-```
-core/            PrismaService, CacheService (Redis), StorageService (S3), CoreModule (global)
-config/          zod-validated env, typed AppConfig
-common/          AuthGuard (JWT + internal key), @Public/@Internal/@CurrentUser, ZodPipe, exception filter
-modules/
-  auth/          register, login, OAuth upsert (internal), me
-  profile/       candidate profile + job preferences
-  resumes/       upload, text extraction (pdf-parse / mammoth), parsing pipeline, health score, years-of-experience
-  ai/            provider adapters, AiService (router/cache/quota/validation), prompt library
-  matching/      matching.engine (pure), MatchingService (features, persistence, fan-out)
-  jobs/          connectors (Remotive, RemoteOK, Adzuna, Greenhouse, Lever, Ashby, URL import), ingest/dedupe, JD analysis, feed
-  documents/     tailored resume, cover letter, outreach, interview prep, guardrails, DOCX renderer, application drafts
-  applications/  tracker CRUD, events timeline, interviews, follow-up scheduling
-  dashboard/     aggregated, cached stats
-  notifications/ in-app notifications + n8n event forwarding
-  internal/      n8n-facing endpoints
-  queue/         BullMQ registration + QueueService producer facade
-workers/         processors (resume, jobs, pipeline, notifications), WorkerModule
-```
-
-### Queues
-
-| Queue | Jobs | Concurrency | Notes |
-|---|---|---|---|
-| `resume` | `parse-resume` | 4 | 3 attempts, exponential backoff |
-| `jobs` | `search-for-user`, `scheduled-sweep` (cron `0 */4 * * *`) | 3, rate-limited 20/min | dedup: one search per user per 10 min |
-| `pipeline` | `analyze-job`, `auto-docs` | 5 | idempotent job IDs |
-| `notifications` | `follow-up-sweep` (09:00 IST) | 2 | |
-
-### Sequence — Workflow 1: resume upload → profile
+### Main user journey
 
 ```mermaid
-sequenceDiagram
-  participant B as Browser
-  participant A as API
-  participant S as S3
-  participant Q as BullMQ
-  participant W as Worker
-  participant L as LLM
-  B->>A: POST /resumes (multipart)
-  A->>A: size + magic-byte check
-  A->>S: put object
-  A->>Q: parse-resume
-  A-->>B: 201 {status: UPLOADED}
-  Q->>W: parse-resume
-  W->>S: get object
-  W->>W: extract text (pdf/docx)
-  W->>L: parse → ParsedResume JSON (zod-validated)
-  W->>W: normalize skills ∪ taxonomy scan, health score, years
-  W->>L: embed profile text
-  W->>A: (db) Resume=PARSED, CandidateProfile upsert
-  W->>Q: search-for-user
-  W-->>B: notification (polling / n8n email)
+%%{init: {"theme":"base","themeVariables":{"primaryColor":"#eef2ff","primaryTextColor":"#172554","primaryBorderColor":"#6366f1","lineColor":"#64748b","fontFamily":"Inter, ui-sans-serif, system-ui"}}}%%
+flowchart LR
+  A["1 · Upload resume<br/>PDF / DOCX / pasted profile"] --> B["2 · Extract & parse<br/>LLM if configured<br/>otherwise deterministic"]
+  B --> C["3 · Build candidate profile<br/>skills · experience · health<br/>optional embedding"]
+  C --> D["4 · Discover jobs<br/>connectors · imports"]
+  D --> E["5 · Analyze & deduplicate<br/>job description · skills · keywords"]
+  E --> F["6 · Match & rank<br/>explainable score · ATS gaps"]
+  F --> G["7 · Draft application kit<br/>tailored resume · cover letter<br/>outreach · interview prep"]
+  G --> H["8 · Human review<br/>honesty checks · edit · download"]
+  H --> I["9 · Track application<br/>status · interviews · follow-ups"]
+
+  classDef step fill:#f8fafc,stroke:#6366f1,color:#172554,stroke-width:1.5px
+  classDef human fill:#ecfdf5,stroke:#10b981,color:#064e3b,stroke-width:1.5px
+  class A,B,C,D,E,F,G,I step
+  class H human
 ```
 
-### Sequence — Workflows 2 & 3: discovery → match → drafts
+## 4. AI, embeddings, RAG, and evals — precise status
+
+### AI request path
+
+`AiService` in [ai.service.ts](../apps/api/src/modules/ai/ai.service.ts) is the server-side gateway for LLM calls:
+
+1. Pick configured providers in the configured primary/fallback order. `.env.example` selects Gemini first and lists local, OpenAI, and Anthropic as fallbacks; actual usable providers depend on configured credentials.
+2. Check Redis response cache, unless the caller disables caching.
+3. Enforce the configured free-plan monthly call quota for user requests.
+4. Request structured JSON, validate the result with a Zod schema, and make one repair attempt if validation fails.
+5. Continue to the next provider after failure. Feature code can fall back to deterministic parsing/analysis/document generation when available.
+6. Record provider/model/token/latency information in `AiUsage` on a best-effort basis.
+
+Embeddings have their own cache and are requested only when a configured provider supports them. The OpenAI adapter supplies embeddings in this codebase. If an embedding is unavailable or incompatible, matching omits that component rather than blocking the rest of the score.
+
+### Is RAG implemented?
+
+**No.** There is no implemented document-ingestion/chunking pipeline, vector database, top-k document retriever, or retrieved-context assembly for generation.
+
+There **is** an embedding-based feature, but it is narrower and should not be called RAG:
+
+- The resume/profile and job text can each be embedded.
+- Vectors are stored as PostgreSQL `Float[]` arrays (Prisma `Float[]` / SQL `DOUBLE PRECISION[]`), not in `pgvector`.
+- `computeMatch()` calculates cosine similarity in application code and uses it as one optional matching signal.
+- Candidate prefiltering for job fan-out uses skill-array overlap and a PostgreSQL GIN index, not vector nearest-neighbor search.
+- Generated content uses the supplied resume/profile and job description in its prompt; there is no separate retrieval step or retrieved-source citation layer.
+
+**Therefore:** the product has optional semantic job matching, but neither a RAG answer-generation pipeline nor ANN vector search. `pgvector`/HNSW is documented as future scaling work, not current infrastructure.
+
+### Are evals implemented?
+
+**There are automated software tests; there is no dedicated model-quality evaluation system.**
+
+| Verification today | Evidence |
+|---|---|
+| Matching behavior tests | [matching.engine.spec.ts](../apps/api/src/modules/matching/matching.engine.spec.ts) |
+| Resume/job intelligence examples | [intelligence.spec.ts](../apps/api/src/modules/matching/intelligence.spec.ts) |
+| Generated-resume honesty checks | [guardrails.spec.ts](../apps/api/src/modules/documents/guardrails.spec.ts) |
+| Connector pipeline tests | [pipeline.test.ts](../packages/connectors/src/pipeline.test.ts) |
+| CI quality gates | [ci.yml](../.github/workflows/ci.yml): package builds, Prisma generation/migrations, typechecks, API/connector tests, API/web builds; live-source smoke test is non-blocking |
+
+Not currently present: a versioned golden dataset for LLM outputs, repeatable model-vs-model benchmarks, RAGAS/faithfulness or retrieval metrics, an LLM-as-judge pipeline, or release thresholds for model quality. `AiUsage` is operational token/latency/success tracking, **not** an eval framework.
+
+## 5. Matching and honesty rules
+
+The scoring implementation lives in [matching.ts](../packages/shared/src/matching.ts), so server, worker, and browser edition can share the same logic.
+
+| Component | Weight | Signal |
+|---|---:|---|
+| Required skills | 40 | Normalized candidate skill coverage |
+| Preferred skills | 10 | Nice-to-have skill coverage |
+| Experience | 10 | Years vs. job minimum/maximum |
+| Role title | 15 | Normalized role-token and role-family overlap |
+| Semantic similarity | 15 | Optional cosine similarity between profile/job embeddings |
+| Location and work authorization | 10 | Remote scope, target countries, relocation, sponsorship signals |
+
+Weights are normalized across applicable components, so absent embeddings do not erase otherwise valid scores. Additional caps prevent sparse/unrelated job evidence from producing misleadingly high matches. ATS coverage is calculated separately from literal resume text and known skill aliases.
+
+Document honesty is enforced in code, not just prompt instructions. The shared guardrail compares generated content with the source resume and reports/removes unsupported skills, roles, projects, or metrics. The user reviews and submits the final application.
+
+## 6. Backend modules and responsibilities
+
+| Location | Responsibility |
+|---|---|
+| `apps/api/src/common` | Auth decorators/guard, Zod validation pipe, HTTP exception handling |
+| `apps/api/src/config` | Zod-validated environment and typed configuration |
+| `apps/api/src/core` | Prisma, Redis cache, S3-compatible object storage |
+| `apps/api/src/modules/auth` | Registration/login and OAuth identity exchange |
+| `apps/api/src/modules/profile` | Candidate profile and preferences |
+| `apps/api/src/modules/resumes` | Upload, PDF/DOCX extraction, parsing, health, profile update |
+| `apps/api/src/modules/jobs` | Job import/search, ingest/dedupe, analysis, discovery |
+| `apps/api/src/modules/matching` | Feature preparation, deterministic scoring, match persistence/fan-out |
+| `apps/api/src/modules/ai` | OpenAI, Anthropic, Gemini, and OpenAI-compatible adapters; AI gateway |
+| `apps/api/src/modules/documents` | Tailored application documents, guardrails, DOCX rendering |
+| `apps/api/src/modules/applications` | Application tracker, timeline, interviews, follow-up scheduling |
+| `apps/api/src/modules/dashboard` | Dashboard aggregation |
+| `apps/api/src/modules/notifications` | In-app notifications and configured webhook forwarding |
+| `apps/api/src/modules/queue` and `apps/api/src/workers` | BullMQ producers, processors, worker entry |
+| `apps/api/src/modules/internal` | Authenticated internal endpoints for trusted integrations such as n8n |
+| `packages/shared/src` | Cross-runtime types/schemas, skills, parsing, matching, templates, prompts, guardrails |
+| `packages/connectors/src` | Job source adapters, harvesting/discovery, normalization and enrichment |
+| `apps/web/src/app` | Landing, authentication, dashboard, jobs, analyzer, resumes, documents, applications, settings |
+| `n8n/workflows` | Five importable definitions for scheduled search, intake, new-job flow, follow-ups, notifications |
+
+The server API is mounted at `/api/v1`; health is `/health`, and Swagger is served at `/docs` in the API process. API and worker bootstrap separately through [main.ts](../apps/api/src/main.ts) and [worker.ts](../apps/api/src/worker.ts).
+
+## 7. Data model at a glance
 
 ```mermaid
-sequenceDiagram
-  participant N as n8n / BullMQ cron
-  participant W as Worker
-  participant C as Connectors
-  participant D as Postgres
-  participant L as LLM
-  N->>W: search-for-user / scheduled-sweep
-  W->>C: query titles × locations × sources
-  C-->>W: RawJob[]
-  W->>D: upsert (source, externalId) + skip cross-source dup (descriptionHash)
-  W->>W: enqueue analyze-job per new job
-  W->>L: JD → JdAnalysis (cached by description hash)
-  W->>D: candidates WHERE skills && job.skills (GIN)
-  W->>W: computeMatch() for each candidate
-  W->>D: upsert JobMatch
-  alt score ≥ user threshold
-    W->>N: NEW_MATCHES event (in-app + email digest)
-    W->>L: tailored resume + cover letter (guardrails applied)
-    W->>D: Application(DRAFT) + GeneratedDocuments
-  end
-```
-
-### Matching algorithm
-
-```
-score = Σ wᵢ·cᵢ / Σ wᵢ    (components without data, e.g. no embeddings, are dropped from both sums)
-
-required skills  40   |matched ∩ required| / |required|      (aliases normalized: ReactJS = React)
-preferred skills 10   same for nice-to-haves
-experience       15   1 if years ≥ min; linear penalty below; 0.7 if > max+4 (over-qualified)
-title            10   token overlap of target roles vs job title (seniority words ignored)
-semantic         15   cosine(profile, job) rescaled from [0.2, 0.7] → [0, 1]
-location/visa    10   remote fit, preferred cities, visa hard-zero
-
-hard gate: ≥4 required skills and < 50% covered → score capped at 55
-ATS score = 70% literal ATS-keyword coverage in resume text + 30% required-skill coverage
-```
-
-### AI gateway contract
-
-`AiService.generateJson(schema, {system, user}, {feature, userId})`:
-
-1. Cache lookup by `sha256(system, user)` (skipped for creative outputs).
-2. Quota check (FREE plan: `FREE_PLAN_MONTHLY_AI_CALLS`/month via Redis counter).
-3. For each configured provider in order: call with JSON mode → parse → zod validate → on failure, one repair round with the validation errors → on failure, next provider.
-4. Persist `AiUsage` (provider, model, tokens, latency, success) for cost dashboards.
-
-Prompt-injection hardening: resumes and JDs are wrapped in `<resume>` / `<job_description>` tags and every system prompt states that tagged content is data.
-
----
-
-## 3. Database design
-
-16 tables. Skills are stored as canonical `text[]` with GIN indexes for overlap queries; AI artifacts as `jsonb` validated by shared zod schemas.
-
-```mermaid
+%%{init: {"theme":"base","themeVariables":{"primaryColor":"#eff6ff","primaryTextColor":"#172554","primaryBorderColor":"#3b82f6","lineColor":"#64748b","fontFamily":"Inter, ui-sans-serif, system-ui"}}}%%
 erDiagram
-  User ||--o| CandidateProfile : has
-  User ||--o| JobPreference : has
+  User ||--o| CandidateProfile : owns
+  User ||--o| JobPreference : configures
   User ||--o{ OAuthAccount : links
   User ||--o{ Resume : uploads
   User ||--o{ JobMatch : receives
   User ||--o{ Application : tracks
-  User ||--o{ GeneratedDocument : owns
-  User ||--o{ Notification : gets
+  User ||--o{ GeneratedDocument : creates
+  User ||--o{ Notification : receives
   User ||--o{ AiUsage : consumes
   User ||--o{ SavedSearch : saves
-  Company ||--o{ Job : posts
-  Job ||--o{ JobMatch : scored_in
-  Job ||--o{ Application : applied_via
+  Company ||--o{ Job : publishes
+  Job ||--o{ JobMatch : scored
+  Job ||--o{ Application : applied_to
   Job ||--o{ GeneratedDocument : tailored_for
-  Resume ||--o{ GeneratedDocument : source_of
-  Application ||--o{ ApplicationEvent : timeline
+  Resume ||--o{ GeneratedDocument : source
+  Application ||--o{ ApplicationEvent : records
   Application ||--o{ Interview : schedules
   Application ||--o{ GeneratedDocument : attaches
-
-  User { string id PK; string email UK; string passwordHash; enum plan; enum role }
-  CandidateProfile { string userId FK,UK; float totalYearsExp; text[] skills "GIN"; text[] primaryRoles; float[] embedding; int resumeHealth; string activeResumeId }
-  JobPreference { string userId FK,UK; text[] titles; text[] locations; bool remoteOnly; bool needsVisaSponsorship; int minMatchScore; bool autoGenerateDocs }
-  Resume { string id PK; string storageKey; enum status; text rawText; jsonb parsed; int healthScore; jsonb healthReport }
-  Company { string id PK; string slug UK; string atsType; string atsBoardId }
-  Job { string id PK; string source; string externalId; string descriptionHash; jsonb analysis; text[] requiredSkills "GIN"; float minYears; float[] embedding; enum workMode; bool visaSponsorship }
-  JobMatch { string userId FK; string jobId FK; int score; int atsScore; jsonb breakdown; text[] missingSkills; bool saved; bool dismissed }
-  GeneratedDocument { string id PK; enum type; int version; jsonb content; int atsScoreBefore; int atsScoreAfter; text[] guardrailFlags; string storageKey }
-  Application { string id PK; string company; string role; string source; enum status; datetime appliedAt; datetime followUpAt; string recruiterName; bool responded; int matchScore }
-  ApplicationEvent { string id PK; string type; string fromStatus; string toStatus; string message }
-  Interview { string id PK; string round; datetime scheduledAt; string outcome }
-  Notification { string id PK; string type; datetime readAt }
-  AiUsage { string id PK; string feature; string provider; int inputTokens; int outputTokens; int latencyMs }
 ```
 
-Unique constraints: `Job(source, externalId)`, `JobMatch(userId, jobId)`, `OAuthAccount(provider, providerAccountId)`. Full DDL: [`apps/api/prisma/migrations`](../apps/api/prisma/migrations).
+The Prisma schema contains 16 models: `User`, `OAuthAccount`, `CandidateProfile`, `JobPreference`, `Resume`, `Company`, `Job`, `JobMatch`, `SavedSearch`, `GeneratedDocument`, `Application`, `ApplicationEvent`, `Interview`, `Notification`, `AiUsage`, and `SkillAlias`. Skills use PostgreSQL string arrays with GIN indexes for overlap queries; analysis and generated content use JSON fields validated at application boundaries. See [schema.prisma](../apps/api/prisma/schema.prisma) and [migrations](../apps/api/prisma/migrations).
 
----
+## 8. Async work and integrations
 
-## 4. Security
+The worker consumes four BullMQ queue groups: `resume`, `jobs`, `pipeline`, and `notifications`. The processor entry points are in [processors.ts](../apps/api/src/workers/processors.ts).
 
-- Passwords: bcrypt (cost 12), timing-equalized login.
-- API auth: HS256 JWT (7d, issuer-checked); internal endpoints require `x-internal-key` (constant-time compare).
-- Per-route rate limits (login 10/min, uploads 10/h, AI generation 40/h) + global 120/min.
-- Uploads: 5 MB cap, magic-byte sniffing, private bucket, short-lived presigned downloads.
-- URL import: SSRF guard (no private/loopback/link-local hosts), 15s timeout, 2 MB cap.
-- Helmet, strict CORS, security headers on the web app, secrets redacted from logs.
-- Tenant isolation: every query is scoped by `userId` from the verified token.
+- **Resume:** upload is stored and queued; worker extracts/parses, updates the candidate profile, then schedules discovery.
+- **Jobs:** source searches/harvests normalize and deduplicate listings; new or changed jobs are queued for analysis.
+- **Pipeline:** analyze jobs, calculate/store matches, and create optional document/application drafts.
+- **Notifications:** process due follow-ups and issue in-app notifications; n8n can handle configured outbound email/workflow delivery.
 
-## 5. Scalability path
+The n8n JSON files are definitions to import and configure, not a replacement for the API worker. Local service definitions and their ports are in [docker-compose.yml](../infra/docker-compose.yml): PostgreSQL `5432`, Redis `6379`, MinIO `9000`/console `9001`, and n8n `5678`.
 
-| Load | Change |
-|---|---|
-| 1k users | Defaults: 1 API, 1 worker, Neon free/launch tier |
-| 10k users | 2–3 API replicas, 2 workers, Neon autoscaling, Redis 1 GB |
-| 100k users | Move embeddings to `pgvector` + HNSW for ANN candidate retrieval; split `pipeline` queue workers; read replica for dashboard; per-source connector workers |
-| 1M users | Event bus (Kafka/SQS) between ingest and matching; dedicated matching service; partition `JobMatch` by user hash |
+## 9. Security and data boundaries
+
+- Server mode authenticates API requests with a signed bearer JWT; trusted internal integrations use `x-internal-key`.
+- The API config validates required secrets and service settings at startup; CORS, rate limiting, Helmet, and redacted request logging are configured in the API.
+- Resume upload validates size and file type before processing; files are stored in the configured private S3-compatible bucket.
+- User-owned records are scoped to the authenticated user in service queries.
+- **Local edition:** resume, saved jobs, applications, and documents are persisted in the browser's localStorage. If the user opts into browser Gemini features, the relevant prompt content is sent directly to Google's API; do not describe that optional AI path as entirely offline.
+- **AI privacy:** server-mode prompts go to whichever external or local provider is configured. Choose credentials/providers according to the data-handling requirements of the deployment.
+
+## 10. Run the project again (Windows / PowerShell)
+
+For detailed provider setup and troubleshooting, continue with [SETUP.md](./SETUP.md). The shortest server-mode path is:
+
+1. Install Node.js 20+, npm 10+, and Docker Desktop. From the project root:
+
+   ```powershell
+   npm install
+   npm run build -w @copilot/shared
+   npm run infra:up
+   ```
+
+2. Create the two environment files and set real local secrets/API credentials. The example contains placeholders and is not production-ready:
+
+   ```powershell
+   Copy-Item .env.example apps/api/.env
+   Copy-Item .env.example apps/web/.env.local
+   ```
+
+   Configure `DATABASE_URL`, `DIRECT_DATABASE_URL`, `REDIS_URL`, storage settings, `JWT_SECRET`, `INTERNAL_API_KEY`, and web `AUTH_SECRET`. Add at least one AI provider key only if you want LLM features; deterministic paths still work for supported features.
+
+3. Apply migrations and optionally seed development data:
+
+   ```powershell
+   npm run db:migrate
+   npm run db:seed
+   ```
+
+4. Start three processes in **three PowerShell terminals**, from the repository root:
+
+   ```powershell
+   npm run dev -w @copilot/api
+   ```
+
+   ```powershell
+   npm run dev:worker -w @copilot/api
+   ```
+
+   ```powershell
+   npm run dev -w @copilot/web
+   ```
+
+   The web app is at `http://localhost:3000`, API at `http://localhost:4000`, health at `http://localhost:4000/health`, and Swagger at `http://localhost:4000/docs`.
+
+5. To enable workflow/email automation, start n8n at `http://localhost:5678`, import the five JSON files from `n8n/workflows`, configure credentials and matching internal key, then activate the workflows you need.
+
+Useful checks:
+
+```powershell
+npm run typecheck -w @copilot/api
+npm run typecheck -w @copilot/web
+npm test -w @copilot/api
+npm test -w @copilot/connectors
+```
+
+**If resuming feature work:** first decide whether the next task concerns (a) the current deterministic/embedding-based matching and existing product, (b) a genuinely new RAG pipeline, or (c) a dedicated LLM eval suite. Only (a) exists today; treat (b) and (c) as new work with explicit data, privacy, and quality requirements.
+
+## 11. Repository map and further reading
+
+```text
+apps/
+  api/                 NestJS REST API, worker, Prisma schema and migrations
+  web/                 Next.js server edition and static/local browser edition
+packages/
+  shared/              Shared domain and deterministic intelligence
+  connectors/          Job-source integrations and harvesting tools
+n8n/workflows/         Importable automation workflows
+infra/                 Local Docker Compose services
+docs/                  Setup, API, deployment, product, discovery, readiness
+.github/workflows/     CI, deployment, and static-pages workflows
+```
+
+- [Setup and troubleshooting](./SETUP.md)
+- [API endpoints](./API.md)
+- [Deployment options](./DEPLOYMENT.md)
+- [Job discovery and source coverage](./JOB_DISCOVERY.md)
+- [Product flows and roadmap](./PRODUCT.md)
+- [Production readiness notes](./PRODUCTION_READINESS.md)
