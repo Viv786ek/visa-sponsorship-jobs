@@ -5,7 +5,7 @@ import { Database, Github, Lock } from 'lucide-react';
 import { loadIndex } from '@/lib/local/dataset';
 import { LOCAL_MODE } from '@/lib/session';
 
-export const REPO_URL = 'https://github.com/Viv786ek/job-copilot';
+export const REPO_URL = 'https://github.com/Viv786ek/visa-sponsorship-jobs';
 
 function ago(iso: string) {
   const h = Math.round((Date.now() - Date.parse(iso)) / 3_600_000);

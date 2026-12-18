@@ -1,6 +1,6 @@
 import { convert } from 'html-to-text';
 
-export const USER_AGENT = 'JobCopilotBot/1.0 (+https://github.com/Viv786ek/job-copilot)';
+export const USER_AGENT = 'JobCopilotBot/1.0 (+https://github.com/Viv786ek/visa-sponsorship-jobs)';
 
 export class HttpError extends Error {
   constructor(
