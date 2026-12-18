@@ -1,10 +1,25 @@
 import { ArrowRight, Bot, FileCheck2, Github, KanbanSquare, Radar, ShieldCheck, Sparkles } from 'lucide-react';
+import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Button } from '@/components/ui/button';
+import { SITE_URL } from '@/lib/site';
 
 // Read directly (not from the client-only session module) because this is a server component.
 const LOCAL_MODE = process.env.NEXT_PUBLIC_LOCAL_MODE === 'true';
-const REPO_URL = 'https://github.com/Viv786ek/job-copilot';
+const REPO_URL = 'https://github.com/Viv786ek/visa-sponsorship-jobs';
+
+export const metadata: Metadata = { alternates: SITE_URL ? { canonical: '/' } : undefined };
+
+const JSON_LD = {
+  '@context': 'https://schema.org',
+  '@type': 'WebApplication',
+  name: 'Visa Sponsorship Jobs',
+  url: SITE_URL || undefined,
+  applicationCategory: 'BusinessApplication',
+  operatingSystem: 'Any',
+  description: 'Free AI job search for visa sponsorship, remote and relocation jobs worldwide, matched to your resume.',
+  offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
+};
 
 const FEATURES = [
   { icon: Radar, title: 'Jobs that actually fit', body: 'Daily discovery across job APIs, company career pages and anything you import from LinkedIn, Naukri, Indeed, Wellfound and more — ranked by an explainable match score.' },
@@ -38,15 +53,17 @@ export default function Landing() {
         </div>
       </header>
 
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(JSON_LD) }} />
       <section className="container py-20 text-center sm:py-28">
         <p className="mx-auto mb-4 inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs text-muted-foreground">
           <ShieldCheck className="h-3.5 w-3.5 text-success" /> Honest by design: we never add skills you don&apos;t have
         </p>
         <h1 className="mx-auto max-w-3xl text-4xl font-extrabold tracking-tight sm:text-6xl">
-          Your AI copilot from <span className="text-primary">resume</span> to <span className="text-primary">offer</span>.
+          <span className="text-primary">Visa sponsorship jobs</span>, matched to your resume.
         </h1>
         <p className="mx-auto mt-6 max-w-2xl text-lg text-muted-foreground">
-          Upload your resume once. Get matched jobs every morning, a tailored resume and cover letter for each one, recruiter
+          Free AI job search across 17,000+ real openings: visa sponsorship, remote and relocation jobs in the UK, US,
+          Germany, the Netherlands, the UAE, Australia and 130+ countries. Upload your resume once. Get matched jobs, a tailored resume and cover letter for each one, recruiter
           messages, interview prep, and a tracker that reminds you to follow up.
         </p>
         <div className="mt-10 flex flex-wrap justify-center gap-3">

@@ -1,10 +1,10 @@
-# VP AI Job Copilot
+# Visa Sponsorship Jobs: AI Job Copilot
 
-**AI-Powered Job Application Automation Platform** — discover matching jobs, analyze job descriptions, tailor resumes honestly for ATS, generate cover letters and recruiter outreach, prepare for interviews, and track every application.
+Free AI job search for **visa sponsorship jobs**, **remote jobs** and **relocation jobs** worldwide (UK, US, Germany, Netherlands, UAE, Australia, Canada and more). **AI-Powered Job Application Automation Platform** — discover matching jobs, analyze job descriptions, tailor resumes honestly for ATS, generate cover letters and recruiter outreach, prepare for interviews, and track every application.
 
 ![stack](https://img.shields.io/badge/Next.js-14-black) ![stack](https://img.shields.io/badge/NestJS-10-e0234e) ![stack](https://img.shields.io/badge/PostgreSQL-Prisma-336791) ![stack](https://img.shields.io/badge/BullMQ-Redis-dc382d) ![stack](https://img.shields.io/badge/AI-OpenAI%20%7C%20Claude%20%7C%20Gemini-6e56cf) ![stack](https://img.shields.io/badge/n8n-workflows-ea4b71)
 
-**🔗 Live app: https://viv786ek.github.io/job-copilot/** — upload your resume and search ~17,000 real openings from 600+ company career boards and 7 job feeds across 130+ countries, refreshed every 6 hours. Runs in your browser: your resume never leaves your device.
+**🔗 Live app: https://viv786ek.github.io/visa-sponsorship-jobs/** — upload your resume and search ~17,000 real openings from 600+ company career boards and 7 job feeds across 130+ countries, refreshed every 6 hours. Runs in your browser: your resume never leaves your device.
 
 **New: AI Job Discovery**: drop a resume or your LinkedIn "Save to PDF" export, answer five quick questions, and get explained matches, saved jobs and career insights. Design, competitor analysis, roadmap and free-provider strategy: [docs/JOB_DISCOVERY.md](docs/JOB_DISCOVERY.md).
 
