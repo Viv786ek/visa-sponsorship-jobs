@@ -3,13 +3,13 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { z } from 'zod';
 import { AuthUser, CurrentUser } from '../../common/auth';
-import { ZodPipe } from '../../common/zod.pipe';
+import { HttpUrl, ZodPipe } from '../../common/zod.pipe';
 import { QueueService } from '../queue/queue.module';
 import { JobsService } from './jobs.service';
 
 const ImportSchema = z
   .object({
-    url: z.string().url().optional(),
+    url: HttpUrl.optional(),
     html: z.string().max(3_000_000).optional(),
     title: z.string().max(300).optional(),
     company: z.string().max(200).optional(),
@@ -54,7 +54,7 @@ const FeedSchema = z.object({
 });
 
 const FlagsSchema = z.object({ saved: z.boolean().optional(), dismissed: z.boolean().optional() });
-const CareerPageSchema = z.object({ url: z.string().url(), name: z.string().max(200).optional() });
+const CareerPageSchema = z.object({ url: HttpUrl });
 
 @ApiTags('jobs')
 @ApiBearerAuth()
@@ -86,13 +86,14 @@ export class JobsController {
   @Post('search/run')
   async runSearch(@CurrentUser() u: AuthUser) {
     await this.queue.searchForUser(u.id);
+    await this.queue.rematchUser(u.id);
     return { queued: true };
   }
 
   @Throttle({ default: { limit: 20, ttl: 3_600_000 } })
   @Post('career-pages')
-  addCareerPage(@Body(new ZodPipe(CareerPageSchema)) body: z.infer<typeof CareerPageSchema>) {
-    return this.jobs.addCareerPage(body.url, body.name);
+  addCareerPage(@CurrentUser() u: AuthUser, @Body(new ZodPipe(CareerPageSchema)) body: z.infer<typeof CareerPageSchema>) {
+    return this.jobs.addCareerPage(u.id, body.url);
   }
 
   @Get('countries')

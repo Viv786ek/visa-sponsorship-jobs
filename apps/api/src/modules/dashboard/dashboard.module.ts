@@ -19,6 +19,7 @@ export interface DashboardStats {
   followUpsDue: number;
   weekly: Array<{ week: string; applied: number; responses: number }>;
   topMissingSkills: Array<{ skill: string; count: number }>;
+  hasResume: boolean;
 }
 
 @Injectable()
@@ -34,10 +35,10 @@ export class DashboardService {
   }
 
   private async compute(userId: string): Promise<DashboardStats> {
-    const [profile, matchAgg, topMatches, docs, byStatus, interviews, upcoming, followUpsDue, missing, weekly] = await Promise.all([
-      this.prisma.candidateProfile.findUnique({ where: { userId }, select: { resumeHealth: true } }),
-      this.prisma.jobMatch.aggregate({ where: { userId, dismissed: false }, _avg: { score: true } }),
-      this.prisma.jobMatch.count({ where: { userId, dismissed: false, score: { gte: 75 } } }),
+    const [profile, best, topMatches, docs, byStatus, interviews, upcoming, followUpsDue, missing, weekly] = await Promise.all([
+      this.prisma.candidateProfile.findUnique({ where: { userId }, select: { resumeHealth: true, skills: true } }),
+      this.prisma.jobMatch.findMany({ where: { userId, dismissed: false, job: { isActive: true } }, orderBy: { score: 'desc' }, take: 50, select: { score: true } }),
+      this.prisma.jobMatch.count({ where: { userId, dismissed: false, score: { gte: 75 }, job: { isActive: true } } }),
       this.prisma.generatedDocument.aggregate({
         where: { userId, type: 'TAILORED_RESUME', atsScoreBefore: { not: null } },
         _avg: { atsScoreBefore: true, atsScoreAfter: true },
@@ -49,8 +50,11 @@ export class DashboardService {
       this.prisma.application.count({ where: { userId, followUpAt: { lte: new Date() }, responded: false, status: { in: ['APPLIED', 'SCREENING'] } } }),
       this.prisma.$queryRaw<Array<{ skill: string; count: bigint }>>`
         SELECT skill, COUNT(*)::bigint AS count
-        FROM "JobMatch", unnest("missingSkills") AS skill
-        WHERE "userId" = ${userId} AND score >= 50 AND dismissed = false
+        FROM (
+          SELECT m."missingSkills" FROM "JobMatch" m JOIN "Job" j ON j.id = m."jobId"
+          WHERE m."userId" = ${userId} AND m.dismissed = false AND j."isActive"
+          ORDER BY m.score DESC LIMIT 100
+        ) best, unnest(best."missingSkills") AS skill
         GROUP BY skill ORDER BY count DESC LIMIT 8`,
       this.prisma.$queryRaw<Array<{ week: Date; applied: bigint; responses: bigint }>>`
         SELECT date_trunc('week', "appliedAt") AS week,
@@ -70,7 +74,7 @@ export class DashboardService {
 
     return {
       resumeHealth: profile?.resumeHealth ?? 0,
-      avgMatchScore: Math.round(matchAgg._avg.score ?? 0),
+      avgMatchScore: best.length ? Math.round(best.reduce((n, m) => n + m.score, 0) / best.length) : 0,
       topMatches,
       atsImprovement: { avgBefore: before, avgAfter: after, delta: after - before, documents: docs._count },
       pipeline,
@@ -82,6 +86,7 @@ export class DashboardService {
       responseRate: applied ? Math.round((responded / applied) * 100) : 0,
       followUpsDue,
       weekly: weekly.map((w) => ({ week: w.week.toISOString().slice(0, 10), applied: Number(w.applied), responses: Number(w.responses) })),
+      hasResume: !!profile?.skills.length,
       topMissingSkills: missing.map((m) => ({ skill: m.skill, count: Number(m.count) })),
     };
   }

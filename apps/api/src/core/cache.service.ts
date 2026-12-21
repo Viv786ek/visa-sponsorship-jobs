@@ -13,7 +13,7 @@ export class CacheService implements OnModuleDestroy {
   readonly client: Redis;
 
   constructor(config: AppConfig) {
-    this.client = new Redis(config.get('REDIS_URL'), { maxRetriesPerRequest: null, lazyConnect: false });
+    this.client = new Redis(config.get('REDIS_URL'), { maxRetriesPerRequest: 2, lazyConnect: false });
     this.client.on('error', (e) => this.logger.warn(`Redis error: ${e.message}`));
   }
 

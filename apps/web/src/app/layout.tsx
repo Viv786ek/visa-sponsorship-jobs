@@ -1,10 +1,12 @@
-import type { Metadata } from 'next';
-import { Inter } from 'next/font/google';
+import type { Metadata, Viewport } from 'next';
+import { Bricolage_Grotesque, Inter } from 'next/font/google';
+import { THEME_SCRIPT } from '@/components/app/theme-script';
 import { SITE_URL } from '@/lib/site';
 import { Providers } from './providers';
 import './globals.css';
 
 const inter = Inter({ subsets: ['latin'], variable: '--font-sans' });
+const display = Bricolage_Grotesque({ subsets: ['latin'], variable: '--font-display' });
 
 const title = 'Visa Sponsorship Jobs: AI Job Search for Remote & Relocation Jobs';
 const description =
@@ -37,10 +39,20 @@ export const metadata: Metadata = {
     : {}),
 };
 
+export const viewport: Viewport = {
+  themeColor: [
+    { media: '(prefers-color-scheme: light)', color: '#f8f9fc' },
+    { media: '(prefers-color-scheme: dark)', color: '#0d101c' },
+  ],
+};
+
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" suppressHydrationWarning>
-      <body className={`${inter.variable} font-sans`}>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
+      </head>
+      <body className={`${inter.variable} ${display.variable} font-sans`}>
         <Providers>{children}</Providers>
       </body>
     </html>

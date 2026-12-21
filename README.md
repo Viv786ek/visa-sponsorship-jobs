@@ -2,7 +2,7 @@
 
 Free AI job search for **visa sponsorship jobs**, **remote jobs** and **relocation jobs** worldwide (UK, US, Germany, Netherlands, UAE, Australia, Canada and more). **AI-Powered Job Application Automation Platform** — discover matching jobs, analyze job descriptions, tailor resumes honestly for ATS, generate cover letters and recruiter outreach, prepare for interviews, and track every application.
 
-![stack](https://img.shields.io/badge/Next.js-14-black) ![stack](https://img.shields.io/badge/NestJS-10-e0234e) ![stack](https://img.shields.io/badge/PostgreSQL-Prisma-336791) ![stack](https://img.shields.io/badge/BullMQ-Redis-dc382d) ![stack](https://img.shields.io/badge/AI-OpenAI%20%7C%20Claude%20%7C%20Gemini-6e56cf) ![stack](https://img.shields.io/badge/n8n-workflows-ea4b71)
+![stack](https://img.shields.io/badge/Next.js-15-black) ![stack](https://img.shields.io/badge/NestJS-10-e0234e) ![stack](https://img.shields.io/badge/PostgreSQL-Prisma-336791) ![stack](https://img.shields.io/badge/BullMQ-Redis-dc382d) ![stack](https://img.shields.io/badge/AI-OpenAI%20%7C%20Claude%20%7C%20Gemini-6e56cf) ![stack](https://img.shields.io/badge/n8n-workflows-ea4b71)
 
 **🔗 Live app: https://viv786ek.github.io/visa-sponsorship-jobs/** — upload your resume and search ~17,000 real openings from 600+ company career boards and 7 job feeds across 130+ countries, refreshed every 6 hours. Runs in your browser: your resume never leaves your device.
 
@@ -28,7 +28,7 @@ Free AI job search for **visa sponsorship jobs**, **remote jobs** and **relocati
 ## Architecture
 
 ```
-Next.js (Vercel) ──Bearer JWT──▶ NestJS API (Render) ──▶ PostgreSQL (Neon)
+Next.js (Render) ──Bearer JWT──▶ NestJS API (Render) ──▶ PostgreSQL (Render)
    Auth.js v5                       │      │                Redis (cache, quotas)
                                     │      └─enqueue──▶ BullMQ ──▶ NestJS Worker
                                     ▼                              │  ├─ resume parsing
@@ -63,7 +63,7 @@ Full HLD, LLD, sequence diagrams, ER diagram and scaling plan: **[docs/ARCHITECT
 │   │       ├── workers/          BullMQ processors
 │   │       ├── main.ts           HTTP entry
 │   │       └── worker.ts         worker entry
-│   └── web/                      Next.js 14 App Router
+│   └── web/                      Next.js 15 App Router
 │       └── src/
 │           ├── app/(auth)/       login, register
 │           ├── app/(app)/        dashboard, jobs, analyzer, resumes, applications, documents, settings
@@ -73,8 +73,8 @@ Full HLD, LLD, sequence diagrams, ER diagram and scaling plan: **[docs/ARCHITECT
 │           └── lib/              API client, types, utils
 ├── packages/shared/              zod schemas, enums, skill taxonomy (used by API + web)
 ├── n8n/workflows/                5 importable workflows
-├── infra/docker-compose.yml      Postgres, Redis, MinIO, n8n
-├── .github/workflows/            ci.yml, deploy.yml, pages.yml (static demo)
+├── infra/docker-compose.yml      Postgres, Redis, S3 storage, n8n
+├── .github/workflows/            ci.yml, pages.yml (static demo); render.yaml deploys the full product
 ├── render.yaml                   Render blueprint
 └── docs/                         ARCHITECTURE, API, SETUP, DEPLOYMENT, PRODUCT
 ```
@@ -84,12 +84,12 @@ Full HLD, LLD, sequence diagrams, ER diagram and scaling plan: **[docs/ARCHITECT
 ```bash
 npm install && npm run build -w @copilot/shared
 npm run infra:up
-cp .env.example apps/api/.env && cp .env.example apps/web/.env.local   # then fill secrets + one AI key
+cp .env.example apps/api/.env && cp .env.example apps/web/.env.local   # then fill in the secrets
 (cd apps/api && npx prisma migrate deploy && npm run prisma:seed)
-npm run dev -w @copilot/api & npm run dev:worker -w @copilot/api & npm run dev -w @copilot/web
+npm run dev -w @copilot/api & npm run dev -w @copilot/web
 ```
 
-Open http://localhost:3000. Detailed guide: **[docs/SETUP.md](docs/SETUP.md)** · Deploy: **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)** · Endpoints: **[docs/API.md](docs/API.md)** · Product/UX: **[docs/PRODUCT.md](docs/PRODUCT.md)**
+Open http://localhost:3000. Detailed guide: **[docs/SETUP.md](docs/SETUP.md)** · Deploy: **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)** · Launch checklist: **[docs/LAUNCH.md](docs/LAUNCH.md)** · Endpoints: **[docs/API.md](docs/API.md)** · Product/UX: **[docs/PRODUCT.md](docs/PRODUCT.md)**
 
 ## n8n workflows
 
@@ -111,7 +111,7 @@ LinkedIn, Naukri, Indeed and similar boards prohibit automated scraping. This pr
 - Designed an **explainable job-matching engine** (skill-alias normalization, experience/title/location fit, embedding similarity) with GIN-indexed candidate prefiltering, scoring every new job against all relevant users in the background.
 - Implemented a **multi-provider LLM gateway** (OpenAI, Claude, Gemini) with automatic failover, zod-validated structured output with self-repair, Redis prompt caching and per-plan quotas.
 - Enforced **AI honesty guardrails** that diff generated resumes against the source and strip fabricated skills, roles and metrics, while lifting ATS keyword coverage.
-- Orchestrated **event-driven workflows** with BullMQ and n8n (scheduled discovery, daily digests, follow-up automation) and shipped CI/CD with GitHub Actions to Vercel, Render and Neon.
+- Orchestrated **event-driven workflows** with BullMQ and n8n (scheduled discovery, daily digests, follow-up automation) and shipped CI/CD with GitHub Actions and Render.
 
 ## License
 MIT

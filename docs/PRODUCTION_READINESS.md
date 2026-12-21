@@ -1,5 +1,7 @@
 # Production readiness report
 
+> Written for the November 2026 release. Current launch status and open items: [LAUNCH.md](LAUNCH.md).
+
 ## 1. Architecture (current)
 
 ```
@@ -8,7 +10,7 @@
                 └──────────────────────────────────────────────────────────┘
  Sources ──► packages/connectors ──► packages/shared (geo · visa · skills · matching · resume parser · guardrails)
                     │                                  │
-                    ├──► apps/api worker (BullMQ, Postgres)   ── server edition (Render/Railway + Neon)
+                    ├──► apps/api worker (BullMQ, Postgres)   ── server edition (Render)
                     └──► static dataset ──► apps/web local edition (GitHub Pages, in-browser API)
 ```
 
@@ -37,7 +39,7 @@
 | No apply workflow | Apply kit: prefilled answers, sponsorship statement, autofill bookmarklet; user submits |
 | No recruiter/company insights | Open roles, 30-day hiring velocity, visa-friendly roles, hiring countries, sponsor licence, posting age |
 | Seed created a demo user with a hardcoded password | Seed now only loads verified company boards |
-| Deploy workflow failed on every push without secrets | Gated by `DEPLOY_ENABLED` |
+| Deploy workflow failed on every push without secrets | Removed: Render deploys after the checks pass |
 
 ## 5–6. Files changed
 
@@ -109,7 +111,7 @@ Not integrated, by design: **LinkedIn, Indeed, Glassdoor, Wellfound, Naukri, Bay
 | Target | Status |
 |---|---|
 | GitHub Pages (local edition) | Deployed by `pages.yml`; refreshes every 6 h |
-| Render/Railway + Neon + Vercel (server edition) | Ready; requires accounts and secrets (`deploy.yml`, gated by `DEPLOY_ENABLED`) |
+| Render: web, API, Postgres, Redis (server edition) | Ready; requires an account, a domain and secrets (`render.yaml`) |
 
 ## 13. Credentials still required (all free)
 
@@ -121,7 +123,7 @@ Not integrated, by design: **LinkedIn, Indeed, Glassdoor, Wellfound, Naukri, Bay
 | `USAJOBS_API_KEY` + `USAJOBS_EMAIL` | developer.usajobs.gov → secret | US federal roles |
 | `FIRECRAWL_API_KEY` | firecrawl.dev → secret | Non-ATS career pages |
 | Gemini API key | aistudio.google.com → paste in the app's Settings | AI parsing & writing |
-| Neon, Render or Railway, Vercel | their dashboards | Server edition (multi-user, email digests) |
+| Render | its dashboard | Server edition (multi-user, email digests) |
 
 ## 14. End-to-end results
 

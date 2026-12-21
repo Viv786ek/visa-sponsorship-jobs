@@ -1,61 +1,66 @@
 # Deployment guide
 
-Target topology: **Vercel** (web) · **Render** or **Railway** (API + worker + Redis) · **Neon** (Postgres) · **Cloudflare R2 / AWS S3** (files) · **n8n Cloud or self-hosted** (automation) · **GitHub Actions** (CI/CD).
+The order of work, and what is still open, is in [LAUNCH.md](LAUNCH.md).
 
-## 1. Neon Postgres
-1. Create a project → database `copilot`.
-2. Copy the **pooled** connection string → `DATABASE_URL` (append `?sslmode=require&pgbouncer=true&connect_timeout=15`).
-3. Copy the **direct** connection string → `DIRECT_DATABASE_URL` (used for migrations).
+Everything runs on **Render** from one file, [`render.yaml`](../render.yaml): web app, API with background jobs, Postgres and Redis. Files go to **Cloudflare R2** (or AWS S3), email through any **SMTP** provider.
 
-## 2. Object storage (Cloudflare R2 recommended — no egress fees)
-- Create bucket `job-copilot` (private). Create an API token with Object Read & Write.
-- `S3_ENDPOINT=https://<account>.r2.cloudflarestorage.com`, `S3_REGION=auto`, `S3_FORCE_PATH_STYLE=true`.
-- AWS S3: leave `S3_ENDPOINT` empty, set the region, `S3_FORCE_PATH_STYLE=false`, block public access.
+## 1. Before you start
+You need a domain, and these two accounts:
 
-## 3. API + worker
-### Render (Blueprint)
-1. New → Blueprint → select the repo; Render reads `render.yaml` (API web service, worker, Redis).
-2. Create env group `job-copilot-secrets` with every API variable from `.env.example` except `REDIS_URL`/`ENABLE_SCHEDULER` (set by the blueprint). Set `APP_URL` and `CORS_ORIGINS` to your Vercel domain.
-3. Copy each service's **Deploy Hook** URL into GitHub secrets `RENDER_API_DEPLOY_HOOK` and `RENDER_WORKER_DEPLOY_HOOK`.
+1. **Cloudflare R2**: create a private bucket named `job-copilot` and an API token with Object Read & Write. Note the endpoint (`https://<account>.r2.cloudflarestorage.com`) and both keys.
+   AWS S3 instead: in `render.yaml` set `S3_REGION` to the bucket's region, add `S3_FORCE_PATH_STYLE: 'false'`, and leave `S3_ENDPOINT` empty.
+2. **Email** (Resend, Brevo, Postmark, SES…): verify your domain there and note the SMTP address. `smtps://user:password@host:465`; write special characters in the password as `%40` style codes.
 
-### Railway (alternative)
-1. New project → Deploy from repo → service **api** with Dockerfile `apps/api/Dockerfile`, root `/`.
-2. Duplicate as **worker** with start command `node dist/worker.js`, `ENABLE_SCHEDULER=true` (API: `false`).
-3. Add the Redis plugin; reference `${{Redis.REDIS_URL}}`.
+## 2. Create it on Render
+1. New → **Blueprint** → choose the repository and the `main` branch.
+2. Render asks for these values. Decide the two addresses now, even though the domain is connected in step 3.
 
-> Only the worker should run `ENABLE_SCHEDULER=true`, so repeatable jobs are registered once.
+| Value | Service | Example |
+|---|---|---|
+| `NEXT_PUBLIC_SITE_URL` | web | `https://www.example.com` |
+| `NEXT_PUBLIC_API_URL` | web | `https://api.example.com` |
+| `NEXT_PUBLIC_CONTACT_EMAIL` | web | `hello@example.com` |
+| `APP_URL` | API | same as `NEXT_PUBLIC_SITE_URL` |
+| `S3_ENDPOINT`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | API | from R2 |
+| `SMTP_URL`, `MAIL_FROM` | API | `Job Copilot <hello@example.com>` |
 
-## 4. Web on Vercel
-1. Import the repo, **Root Directory** `apps/web`, framework Next.js. Vercel detects npm workspaces.
-2. Env vars: `NEXT_PUBLIC_API_URL`, `API_INTERNAL_URL` (both = API public URL), `AUTH_SECRET`, `AUTH_URL` (your domain), `INTERNAL_API_KEY`, optional `AUTH_GOOGLE_ID/SECRET`, `AUTH_GITHUB_ID/SECRET`.
-3. OAuth callback URLs: `https://<domain>/api/auth/callback/google` and `/github`.
-4. Add `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID` to GitHub secrets (from `vercel link`).
+Render generates the other secrets (`JWT_SECRET`, `INTERNAL_API_KEY`, `AUTH_SECRET`) and connects the database and Redis by itself. Never paste these into chat or the repository.
 
-## 5. n8n
+## 3. Connect the domain
+Service → Settings → Custom Domains: `www.example.com` on `job-copilot-web`, `api.example.com` on `job-copilot-api`. Add the DNS records Render shows. Certificates and the redirect to HTTPS are automatic.
+
+Trying it without a domain: use the two `onrender.com` addresses shown on the services as the values above, then run Manual Deploy on the web app, because its addresses are built into the pages.
+
+## 4. Check it
+1. `https://api.example.com/health` answers `"status":"ok"`.
+2. Jobs appear within a few minutes: an empty database starts collecting by itself.
+3. Register, confirm the email, upload a resume, track a job, delete the account.
+4. **Sign-in limits count per visitor.** Enter a wrong password 11 times on a computer until it says to wait, then sign in on a phone using mobile data. If the phone is blocked too, `TRUST_PROXY` in `render.yaml` is wrong for Render's current setup: lower or raise it until only the computer is blocked. (3 comes from other Render users; Render does not document it.)
+
+## Optional
+- **Google / GitHub sign-in**: add `AUTH_GOOGLE_ID`, `AUTH_GOOGLE_SECRET` (or the `AUTH_GITHUB_*` pair) to the web service, set `NEXT_PUBLIC_AUTH_PROVIDERS` to `google,github` in `render.yaml`, and deploy. Callback: `https://www.example.com/api/auth/callback/google` and `/github`.
+- **AI, job-source keys, error alerts**: add them to the API service; see `.env.example`.
+- **Railway, Fly or your own server**: the API is `apps/api/Dockerfile`; the web app is `npm run build -w @copilot/web`, then `npm run start:render -w @copilot/web`. Set `TRUST_PROXY` to the number of proxies in front.
+
+## 5. n8n (optional)
 - **n8n Cloud**: set Variables `COPILOT_API_URL`, `COPILOT_APP_URL`, `COPILOT_FROM_EMAIL`, `N8N_SELF_URL`; import `n8n/workflows/*.json`; create the `Copilot Internal Key` (Header Auth) and `SMTP` credentials; activate.
 - **Self-hosted** (Railway/Render template): same env as `infra/docker-compose.yml`, `N8N_BLOCK_ENV_ACCESS_IN_NODE=false`, Postgres backend.
 - Set the API's `N8N_WEBHOOK_BASE_URL=https://<n8n-host>/webhook`.
 
 ## 6. CI/CD (GitHub Actions)
-- `ci.yml` — on PRs and `main`: install, Prisma generate, migrations applied to a throwaway Postgres, typecheck, unit tests, build both apps.
-- `deploy.yml` — on `main`: `prisma migrate deploy` against Neon → trigger Render hooks → `vercel deploy --prod`.
-
-Required repository secrets (environment `production`):
-`DATABASE_URL`, `DIRECT_DATABASE_URL`, `RENDER_API_DEPLOY_HOOK`, `RENDER_WORKER_DEPLOY_HOOK`, `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`.
+- `ci.yml` — on PRs and `main`: install, Prisma generate, migrations applied to a throwaway Postgres, typecheck, unit tests, build both apps, then the end-to-end test against the running API.
+- Render deploys a push to `main` once every GitHub check on it has passed (`autoDeployTrigger: checksPass`). No repository secrets are needed. The API's container applies database migrations before it starts.
 
 ## 7. Static demo on GitHub Pages
 `pages.yml` builds `apps/web` with `BUILD_TARGET=pages` (`npm run build:pages`) on every push to `main` and publishes it to `https://<user>.github.io/<repo>/`.
-In this mode `NEXT_PUBLIC_DEMO_MODE=true` swaps the HTTP client for an in-browser implementation of the API (`src/lib/demo`) backed by localStorage. Auth.js and middleware are left out of the static build.
+In this mode `NEXT_PUBLIC_LOCAL_MODE=true` swaps the HTTP client for an in-browser implementation of the API (`src/lib/local`) backed by localStorage. Auth.js and middleware are left out of the static build.
 One-time setup: **Settings → Pages → Source: GitHub Actions**.
 
-The full-stack deploy (`deploy.yml`) stays off until you add its secrets and set the repository variable `DEPLOY_ENABLED=true`.
-
 ## 8. Production checklist
-- [ ] Secrets are ≥ 32 random bytes; `INTERNAL_API_KEY` identical in API, web and n8n.
+- [ ] n8n, if used, has the same `INTERNAL_API_KEY` as the API.
 - [ ] `NODE_ENV=production` (disables Swagger UI).
-- [ ] Redis `maxmemory-policy noeviction` (BullMQ requirement).
 - [ ] Bucket is private; CORS on bucket not required (downloads use presigned GET redirects).
-- [ ] Sentry/Better Stack wired to API logs (Pino JSON on stdout).
-- [ ] Backups: Neon PITR enabled.
+- [ ] `ERROR_WEBHOOK_URL` set, and API logs (JSON on stdout) kept somewhere searchable.
+- [ ] Backups: database → Recovery shows point-in-time recovery. Restore once as a test.
 - [ ] Spend limits set on every AI provider account.
-- [ ] Privacy policy + data deletion flow (DELETE resume/application endpoints exist; add account deletion before launch).
+- [ ] Privacy policy and terms reviewed; `NEXT_PUBLIC_CONTACT_EMAIL` set.

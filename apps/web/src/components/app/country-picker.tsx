@@ -47,18 +47,20 @@ export function CountryPicker({
     const term = q.toLowerCase().trim();
     return all
       .filter((c) => !term || c.name.toLowerCase().includes(term) || c.code.toLowerCase() === term)
-      .sort((a, b) => (showCounts ? b.count - a.count : 0) || a.name.localeCompare(b.name));
+      .sort((a, b) => (term ? Number(b.name.toLowerCase().startsWith(term)) - Number(a.name.toLowerCase().startsWith(term)) : 0) || (showCounts ? b.count - a.count : 0) || a.name.localeCompare(b.name));
   }, [data, q, showCounts]);
   const names = new Map((data?.all ?? []).map((c) => [c.code, c.name]));
 
   const toggle = (code: string) => onChange(value.includes(code) ? value.filter((c) => c !== code) : [...value, code]);
 
   return (
-    <div ref={ref} className="relative">
+    <div ref={ref} className="relative" onKeyDown={(e) => e.key === 'Escape' && open && (e.stopPropagation(), setOpen(false))}>
       <button
         type="button"
         onClick={() => setOpen(!open)}
-        className="flex min-h-10 w-full flex-wrap items-center gap-1 rounded-md border border-input bg-background px-3 py-1.5 text-left text-sm"
+        aria-expanded={open}
+        aria-label={value.length ? `${placeholder}: ${value.map((c) => names.get(c) ?? c).join(', ')}` : placeholder}
+        className="flex min-h-10 w-full flex-wrap items-center gap-1 rounded-md border border-input bg-card px-3 py-1.5 text-left text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         {value.length === 0 && <span className="text-muted-foreground">{placeholder}</span>}
         {value.map((code) => (
@@ -73,17 +75,18 @@ export function CountryPicker({
             />
           </span>
         ))}
-        <ChevronDown className="ml-auto h-4 w-4 text-muted-foreground" />
+        <ChevronDown className={cn('ml-auto h-4 w-4 text-muted-foreground transition-transform duration-200', open && 'rotate-180')} />
       </button>
       {open && (
-        <div className="absolute z-30 mt-1 w-full min-w-[260px] rounded-md border bg-card p-2 shadow-lg">
-          <Input autoFocus placeholder="Search countries…" value={q} onChange={(e) => setQ(e.target.value)} className="mb-2 h-9" />
+        <div className="absolute z-30 mt-1 w-full min-w-[260px] rounded-lg border bg-card p-2 shadow-lift duration-150 animate-in fade-in-0 slide-in-from-top-1">
+          <Input autoFocus aria-label="Search countries" placeholder="Search countries…" value={q} onChange={(e) => setQ(e.target.value)} className="mb-2 h-9" />
           <div className="max-h-64 overflow-y-auto">
             {options.map((c) => (
               <button
                 key={c.code}
                 type="button"
                 onClick={() => toggle(c.code)}
+                aria-pressed={value.includes(c.code)}
                 className={cn('flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-sm hover:bg-secondary', value.includes(c.code) && 'bg-accent')}
               >
                 <span className="flex items-center gap-2">
@@ -107,11 +110,11 @@ export function CountryPicker({
 }
 
 const VISA_LABEL: Record<string, { text: string; variant: 'success' | 'warning' | 'destructive' | 'secondary' }> = {
-  SPONSORS: { text: 'Sponsors visa', variant: 'success' },
-  LIKELY: { text: 'Visa likely', variant: 'warning' },
+  SPONSORS: { text: 'Sponsors visas', variant: 'success' },
+  LIKELY: { text: 'Likely sponsors', variant: 'warning' },
   NO_SPONSORSHIP: { text: 'No sponsorship', variant: 'destructive' },
 };
 export function visaLabel(status?: string | null, confidence?: number | null) {
   const v = status ? VISA_LABEL[status] : undefined;
-  return v ? { ...v, text: confidence ? `${v.text} · ${confidence}%` : v.text } : null;
+  return v ? { ...v, text: v.text } : null;
 }

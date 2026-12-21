@@ -49,6 +49,8 @@ export interface FeedResponse {
   page: number;
   pageSize: number;
   hasProfile?: boolean;
+  /** Scores are still being computed on the server. */
+  matching?: boolean;
 }
 
 export interface Resume {
@@ -58,6 +60,8 @@ export interface Resume {
   healthScore: number | null;
   createdAt: string;
   errorMessage: string | null;
+  /** The resume that drives matching. */
+  active?: boolean;
   parsed?: unknown;
   healthReport?: { score: number; checks: Array<{ id: string; label: string; passed: boolean; tip: string; weight: number }> };
 }

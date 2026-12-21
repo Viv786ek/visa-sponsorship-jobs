@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { ApplicationStatus, Prisma } from '@prisma/client';
 import { CacheService } from '../../core/cache.service';
 import { PrismaService } from '../../core/prisma.service';
@@ -18,6 +18,8 @@ export interface ApplicationInput {
   salaryExpected?: string;
   notes?: string;
 }
+
+export type ApplicationPatchInput = { [K in keyof ApplicationInput]?: ApplicationInput[K] | null };
 
 /** Statuses after which the candidate has heard back (used for response rate). */
 const RESPONDED: ApplicationStatus[] = ['SCREENING', 'INTERVIEWING', 'OFFER', 'ACCEPTED', 'REJECTED'];
@@ -58,11 +60,21 @@ export class ApplicationsService {
   }
 
   async create(userId: string, input: ApplicationInput) {
+    let matchScore: number | undefined;
+    if (input.jobId) {
+      const job = await this.prisma.job.findFirst({ where: { id: input.jobId, OR: [{ ownerId: null }, { ownerId: userId }] }, select: { id: true } });
+      if (!job) throw new NotFoundException('Job not found');
+      const existing = await this.prisma.application.findFirst({ where: { userId, jobId: input.jobId } });
+      if (existing) throw new ConflictException('You are already tracking this job');
+      const match = await this.prisma.jobMatch.findUnique({ where: { userId_jobId: { userId, jobId: input.jobId } }, select: { score: true } });
+      matchScore = match?.score || undefined;
+    }
     const status = input.status ?? 'DRAFT';
     const appliedAt = input.appliedAt ?? (status !== 'DRAFT' ? new Date() : undefined);
     const app = await this.prisma.application.create({
       data: {
         ...input,
+        matchScore,
         userId,
         status,
         appliedAt,
@@ -75,16 +87,17 @@ export class ApplicationsService {
     return app;
   }
 
-  async update(userId: string, id: string, input: Partial<ApplicationInput>) {
+  async update(userId: string, id: string, input: ApplicationPatchInput) {
     const current = await this.get(userId, id);
     // jobId is immutable after creation.
-    const { jobId: _ignored, ...rest } = input;
-    const data: Prisma.ApplicationUpdateInput = { ...rest };
+    const { jobId: _ignored, company, role, source, status, ...rest } = input;
+    const data: Prisma.ApplicationUpdateInput = { ...rest, company: company ?? undefined, role: role ?? undefined, source: source ?? undefined, status: status ?? undefined };
     const events: Prisma.ApplicationEventCreateWithoutApplicationInput[] = [];
 
     if (input.status && input.status !== current.status) {
       events.push({ type: 'STATUS_CHANGE', fromStatus: current.status, toStatus: input.status });
-      if (input.status === 'APPLIED' && !current.appliedAt) {
+      // Skipping a stage (straight to Screening, say) still means the application was sent.
+      if (!['DRAFT', 'WITHDRAWN'].includes(input.status) && !current.appliedAt) {
         data.appliedAt = input.appliedAt ?? new Date();
         data.followUpAt = input.followUpAt ?? addDays(new Date(), DEFAULT_FOLLOW_UP_DAYS);
       }
@@ -119,7 +132,32 @@ export class ApplicationsService {
   async updateInterview(userId: string, interviewId: string, input: { outcome?: string; notes?: string; scheduledAt?: Date }) {
     const iv = await this.prisma.interview.findFirst({ where: { id: interviewId, application: { userId } } });
     if (!iv) throw new NotFoundException('Interview not found');
-    return this.prisma.interview.update({ where: { id: interviewId }, data: input });
+    // A moved interview gets a fresh reminder.
+    const moved = input.scheduledAt && input.scheduledAt.getTime() !== iv.scheduledAt.getTime();
+    const updated = await this.prisma.interview.update({ where: { id: interviewId }, data: { ...input, ...(moved ? { remindedAt: null } : {}) } });
+    await this.invalidate(userId);
+    return updated;
+  }
+
+  async removeInterview(userId: string, interviewId: string) {
+    const { count } = await this.prisma.interview.deleteMany({ where: { id: interviewId, application: { userId } } });
+    if (!count) throw new NotFoundException('Interview not found');
+    await this.invalidate(userId);
+  }
+
+  async followUpSent(userId: string, id: string) {
+    await this.get(userId, id);
+    return this.markFollowUpSent(id, 'manual');
+  }
+
+  /** Interviews starting within 24 hours that have not been announced yet. */
+  interviewsToRemind() {
+    const now = new Date();
+    return this.prisma.interview.findMany({
+      where: { remindedAt: null, outcome: null, scheduledAt: { gt: now, lte: addDays(now, 1) }, application: { status: { notIn: ['REJECTED', 'WITHDRAWN', 'ACCEPTED'] } } },
+      take: 500,
+      include: { application: { select: { id: true, userId: true, company: true, role: true } } },
+    });
   }
 
   upcomingInterviews(userId: string) {
@@ -133,9 +171,11 @@ export class ApplicationsService {
 
   /* -------- Workflow 4: follow-ups (consumed by n8n and the worker) -------- */
 
-  dueFollowUps(limit = 200) {
+  dueFollowUps(limit = 200, opts: { unreminded?: boolean } = {}) {
     return this.prisma.application.findMany({
-      where: { followUpAt: { lte: new Date() }, status: { in: ['APPLIED', 'SCREENING'] }, responded: false },
+      where: {
+        ...(opts.unreminded ? { OR: [{ followUpRemindedAt: null }, { followUpRemindedAt: { lt: this.prisma.application.fields.followUpAt } }] } : {}),
+        followUpAt: { lte: new Date() }, status: { in: ['APPLIED', 'SCREENING'] }, responded: false },
       take: limit,
       include: {
         user: { select: { id: true, email: true, name: true } },

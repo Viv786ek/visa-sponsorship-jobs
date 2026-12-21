@@ -31,10 +31,12 @@ import {
   type JdAnalysis,
   type MatchResult,
   type ParsedResume,
+  remoteUnstated,
 } from '@copilot/shared';
 import { geminiJson, getAiKey } from './ai';
 import { loadDetail, loadIndex, type IndexedJob, type JobDetail } from './dataset';
 import { extractResumeText } from './resume';
+import { monthYear } from '../utils';
 
 /**
  * Browser implementation of the platform API for the GitHub Pages edition. Same routes and
@@ -106,6 +108,7 @@ interface App {
   notes: string | null;
   matchScore: number | null;
   responded: boolean;
+  followUpsSent?: number;
   updatedAt: string;
   interviews: Array<{ id: string; round: string; scheduledAt: string; outcome: string | null }>;
 }
@@ -122,6 +125,8 @@ interface State {
   imported: ImportedJob[];
   documents: Doc[];
   applications: App[];
+  /** Ids of computed notifications the user has read. */
+  readNotifications: string[];
 }
 
 const uid = (p: string) => `${p}-${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`;
@@ -156,6 +161,7 @@ function fresh(): State {
     imported: [],
     documents: [],
     applications: [],
+    readNotifications: [],
   };
 }
 
@@ -248,6 +254,7 @@ function score(c: CandidateFeatures, j: IndexedJob, d?: JobDetail | null): Match
     visaSponsorship: null,
     country: j.countries[0] ?? null,
     countries: j.countries,
+    regions: j.regions,
     remoteScope: j.remoteScope,
     visaStatus: j.visaStatus,
   });
@@ -344,6 +351,38 @@ async function ingestProfileText(s: State, rawText: string, fileName: string, or
   return r;
 }
 
+/** Only web links: anything else (javascript:, data:) must never reach an href. */
+function webUrl(v: unknown): string | null {
+  if (v == null || v === '') return null;
+  if (typeof v === 'string' && /^https?:\/\//i.test(v.trim())) return v.trim();
+  throw new LocalError(400, 'Links must start with http:// or https://');
+}
+
+/** There is no server to push events, so notifications are derived from what is due right now. */
+async function notifications(s: State, c: CandidateFeatures | null) {
+  const now = Date.now();
+  const out: Array<{ id: string; type: string; title: string; body: string; createdAt: string; data: Record<string, unknown> }> = [];
+  for (const a of s.applications) {
+    if (a.followUpAt && Date.parse(a.followUpAt) <= now && !a.responded && ['APPLIED', 'SCREENING'].includes(a.status)) {
+      out.push({ id: `fu-${a.id}-${a.followUpAt}`, type: 'FOLLOW_UP_DUE', title: `Time to follow up with ${a.company}`, body: a.role, createdAt: a.followUpAt, data: { applicationId: a.id } });
+    }
+    for (const i of a.interviews) {
+      const t = Date.parse(i.scheduledAt);
+      if (t > now && t <= now + DAY) out.push({ id: `iv-${i.id}-${i.scheduledAt}`, type: 'INTERVIEW_REMINDER', title: `${i.round} with ${a.company}`, body: `${new Date(t).toLocaleString()} · ${a.role}`, createdAt: iso(), data: { applicationId: a.id } });
+    }
+  }
+  if (c) {
+    const { jobs, meta } = await loadIndex();
+    const since = now - 2 * DAY;
+    const fresh = jobs.filter((j) => j.firstSeenAt && Date.parse(j.firstSeenAt) >= since && !s.flags[j.id]?.dismissed && score(c, j).score >= Math.max(75, s.preferences.minMatchScore));
+    if (fresh.length) {
+      const best = fresh.reduce((a, b) => (score(c, b).score > score(c, a).score ? b : a));
+      out.push({ id: `nm-${meta.generatedAt}`, type: 'NEW_MATCHES', title: fresh.length > 1 ? `${fresh.length} new strong matches` : 'A new strong match', body: `${best.title} at ${best.company}`, createdAt: meta.generatedAt, data: { count: fresh.length, jobId: best.id } });
+    }
+  }
+  return out.map((n) => ({ ...n, readAt: s.readNotifications.includes(n.id) ? n.createdAt : null })).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
 /* ------------------------------------------------------------------ */
 /* Documents                                                           */
 /* ------------------------------------------------------------------ */
@@ -423,7 +462,7 @@ function resumeHtml(c: any, p: ParsedResume) {
 <h3>SUMMARY</h3><p>${esc(c.summary)}</p>
 <h3>SKILLS</h3><p>${esc(c.skills.join(' • '))}</p>
 <h3>EXPERIENCE</h3>${c.experience
-    .map((e: any) => `<p><b>${esc(e.title)}, ${esc(e.company)}</b> (${esc(e.startDate ?? '')} – ${e.current ? 'Present' : esc(e.endDate ?? '')})</p><ul>${e.bullets.map((b: string) => `<li>${esc(b)}</li>`).join('')}</ul>`)
+    .map((e: any) => `<p><b>${esc(e.title)}, ${esc(e.company)}</b>${e.startDate || e.endDate ? ` (${esc([e.startDate && monthYear(e.startDate), e.current ? 'Present' : e.endDate && monthYear(e.endDate)].filter(Boolean).join(' – '))})` : ''}</p><ul>${e.bullets.map((b: string) => `<li>${esc(b)}</li>`).join('')}</ul>`)
     .join('')}
 ${c.projects?.length ? `<h3>PROJECTS</h3>${c.projects.map((x: any) => `<p><b>${esc(x.name)}</b>: ${esc(x.description)}</p>`).join('')}` : ''}
 ${c.education?.length ? `<h3>EDUCATION</h3>${c.education.map((e: any) => `<p>${esc([e.degree, e.field].filter(Boolean).join(', '))} — ${esc(e.institution)}</p>`).join('')}` : ''}
@@ -446,6 +485,16 @@ export async function localRequest<T>(path: string, init: RequestInit = {}): Pro
     return v as unknown as T;
   };
   const c = candidate(s);
+
+  // ---------------- notifications and account
+  if (p[0] === 'notifications') {
+    const all = await notifications(s, c);
+    if (p[1] === 'unread-count') return done({ count: all.filter((n) => !n.readAt).length }, false);
+    if (method === 'GET') return done(all, false);
+    s.readNotifications = [...new Set([...s.readNotifications, ...(p[1] === 'all' ? all.map((n) => n.id) : [decodeURIComponent(p[1])])])].slice(-200);
+    return done({ ok: true });
+  }
+  if (p[0] === 'account' && p[1] === 'export') return done({ exportedAt: iso(), ...s }, false);
 
   // ---------------- career insights
   if (p[0] === 'insights') {
@@ -569,8 +618,9 @@ export async function localRequest<T>(path: string, init: RequestInit = {}): Pro
     if (method === 'DELETE') {
       s.resumes = s.resumes.filter((x) => x.id !== r.id);
       if (s.activeResumeId === r.id) {
-        s.activeResumeId = s.resumes[0]?.id ?? null;
-        if (!s.resumes.length) s.profile = null;
+        const next = s.resumes[0];
+        s.activeResumeId = next?.id ?? null;
+        s.profile = next ? { headline: next.parsed.headline ?? next.parsed.experience[0]?.title ?? null, location: next.parsed.location ?? null, summary: next.parsed.summary ?? null, skills: next.parsed.skills } : null;
       }
       return done(undefined);
     }
@@ -579,9 +629,10 @@ export async function localRequest<T>(path: string, init: RequestInit = {}): Pro
       s.activeResumeId = r.id;
       if (p[2] === 'reparse') {
         r.parsed = parseResumeText(r.rawText);
+        r.parsed.skills = normalizeSkills([...r.parsed.skills, ...r.parsed.experience.flatMap((e) => e.skills), ...extractKnownSkills(r.rawText)]);
         r.health = scoreResumeHealth(r.parsed, r.rawText);
       }
-      s.profile = { headline: r.parsed.headline ?? null, location: r.parsed.location ?? null, summary: r.parsed.summary ?? null, skills: r.parsed.skills };
+      s.profile = { headline: r.parsed.headline ?? r.parsed.experience[0]?.title ?? null, location: r.parsed.location ?? null, summary: r.parsed.summary ?? null, skills: r.parsed.skills };
       return done({ ok: true });
     }
     return done({ ...view(r), parsed: r.parsed, healthReport: r.health, rawText: r.rawText }, false);
@@ -624,7 +675,7 @@ export async function localRequest<T>(path: string, init: RequestInit = {}): Pro
         if (q.get('saved') === 'true' && !f?.saved) return false;
         if (countries.length) {
           const here = j.countries.some((x) => countries.includes(x));
-          const remoteOk = includeRemote && (j.remoteScope === 'GLOBAL' || (j.remoteScope === 'REGION' && j.regions.some((r) => regions.includes(r))));
+          const remoteOk = includeRemote && (j.remoteScope === 'GLOBAL' || remoteUnstated(j) || (j.remoteScope === 'REGION' && j.regions.some((r) => regions.includes(r))));
           if (!here && !remoteOk) return false;
         }
         if (q.get('remote') === 'true' && j.workMode !== 'REMOTE') return false;
@@ -660,6 +711,7 @@ export async function localRequest<T>(path: string, init: RequestInit = {}): Pro
       if (!body.description || body.description.length < 100) {
         throw new LocalError(400, 'Paste the full job description (100+ characters). Browsers cannot fetch other sites directly.');
       }
+      const link = webUrl(body.url);
       const analysis = analyzeJdHeuristic(body.description, body.title);
       const visa = assessVisa(`${body.title ?? ''}\n${body.description}`);
       const id = `imp${uid('').replace(/-/g, '')}`.slice(0, 16);
@@ -679,7 +731,7 @@ export async function localRequest<T>(path: string, init: RequestInit = {}): Pro
         preferredSkills: analysis.preferredSkills,
         postedAt: iso(),
         source: 'MANUAL',
-        url: body.url || '',
+        url: link ?? '',
         relocation: visa.relocation,
         minYears: analysis.minYearsExperience ?? null,
         salaryMin: null,
@@ -689,7 +741,7 @@ export async function localRequest<T>(path: string, init: RequestInit = {}): Pro
         alsoOnCount: 0,
         detail: {
           description: body.description,
-          applyUrl: body.url || null,
+          applyUrl: link,
           department: null,
           employmentType: null,
           salary: null,
@@ -762,7 +814,9 @@ export async function localRequest<T>(path: string, init: RequestInit = {}): Pro
           alsoOn: detail?.alsoOn ?? [],
           firstSeenAt: job.firstSeenAt,
         },
-        match: m ? { ...m, missingSkills: [...m.missingRequiredSkills, ...m.missingPreferredSkills] } : null,
+        application: s.applications.filter((a) => a.jobId === job.id).map(({ id, status }) => ({ id, status }))[0] ?? null,
+        saved: !!s.flags[job.id]?.saved,
+        match: m ? { ...m, reasons: matchRow(job, m, s, c).reasons, missingSkills: [...m.missingRequiredSkills, ...m.missingPreferredSkills] } : null,
         documents: s.documents.filter((d) => d.jobId === job.id).map(({ id, type, version }) => ({ id, type, version })),
         insights: {
           openRoles: same.length,
@@ -866,7 +920,20 @@ export async function localRequest<T>(path: string, init: RequestInit = {}): Pro
 
   // ---------------- applications
   if (p[0] === 'applications') {
-    if (p[1] === 'interviews') return done(s.applications.flatMap((a) => a.interviews.map((i) => ({ ...i, application: { id: a.id, company: a.company, role: a.role } }))), false);
+    if (p[1] === 'interviews') {
+      if (p[2] === 'upcoming') return done(s.applications.flatMap((a) => a.interviews.filter((i) => Date.parse(i.scheduledAt) > Date.now()).map((i) => ({ ...i, application: { id: a.id, company: a.company, role: a.role } }))).sort((x, y) => x.scheduledAt.localeCompare(y.scheduledAt)), false);
+      const owner = s.applications.find((a) => a.interviews.some((i) => i.id === p[2]));
+      const interview = owner?.interviews.find((i) => i.id === p[2]);
+      if (!owner || !interview) throw new LocalError(404, 'Interview not found');
+      owner.updatedAt = iso();
+      if (method === 'DELETE') {
+        owner.interviews = owner.interviews.filter((i) => i.id !== interview.id);
+        return done(undefined);
+      }
+      if (body.outcome) interview.outcome = body.outcome;
+      if (body.scheduledAt) interview.scheduledAt = new Date(body.scheduledAt).toISOString();
+      return done(interview);
+    }
     if (method === 'GET' && !p[1]) {
       const status = q.get('status');
       const term = (q.get('q') ?? '').toLowerCase();
@@ -878,6 +945,7 @@ export async function localRequest<T>(path: string, init: RequestInit = {}): Pro
       );
     }
     if (method === 'POST' && !p[1]) {
+      if (body.jobId && s.applications.some((a) => a.jobId === body.jobId)) throw new LocalError(409, 'You are already tracking this job');
       const status = body.status ?? 'DRAFT';
       const appliedAt = body.appliedAt ? new Date(body.appliedAt).toISOString() : status !== 'DRAFT' ? iso() : null;
       let matchScore: number | null = null;
@@ -890,7 +958,7 @@ export async function localRequest<T>(path: string, init: RequestInit = {}): Pro
         }
       }
       const a: App = {
-        id: uid('a'), jobId: body.jobId ?? null, company: body.company, role: body.role, source: body.source, jobUrl: body.jobUrl ?? null,
+        id: uid('a'), jobId: body.jobId ?? null, company: body.company, role: body.role, source: body.source, jobUrl: webUrl(body.jobUrl),
         status, appliedAt, followUpAt: body.followUpAt ? new Date(body.followUpAt).toISOString() : appliedAt ? new Date(Date.parse(appliedAt) + 7 * DAY).toISOString() : null,
         recruiterName: body.recruiterName ?? null, recruiterEmail: body.recruiterEmail ?? null, notes: body.notes ?? null, matchScore,
         responded: RESPONDED.includes(status), updatedAt: iso(), interviews: [],
@@ -904,25 +972,38 @@ export async function localRequest<T>(path: string, init: RequestInit = {}): Pro
       s.applications = s.applications.filter((x) => x.id !== a.id);
       return done(undefined);
     }
+    if (p[2] === 'follow-up-sent') {
+      a.followUpsSent = (a.followUpsSent ?? 0) + 1;
+      // Same rule as the server: three unanswered nudges and the application counts as no reply.
+      const ghosted = a.followUpsSent >= 3;
+      a.followUpAt = ghosted ? null : iso(7);
+      if (ghosted) a.status = 'GHOSTED';
+      a.updatedAt = iso();
+      return done({ sent: a.followUpsSent, ghosted });
+    }
     if (p[2] === 'interviews') {
       const i = { id: uid('i'), round: body.round, scheduledAt: new Date(body.scheduledAt).toISOString(), outcome: null };
       a.interviews.push(i);
+      a.interviews.sort((x, y) => x.scheduledAt.localeCompare(y.scheduledAt));
       a.status = 'INTERVIEWING';
+      a.appliedAt ??= iso();
       a.responded = true;
       a.updatedAt = iso();
       return done(i);
     }
     if (method === 'PATCH') {
       if (body.status && body.status !== a.status) {
-        if (body.status === 'APPLIED' && !a.appliedAt) {
+        if (!['DRAFT', 'WITHDRAWN'].includes(body.status) && !a.appliedAt) {
           a.appliedAt = iso();
           a.followUpAt = iso(7);
         }
         if (RESPONDED.includes(body.status)) a.responded = true;
         if (['REJECTED', 'WITHDRAWN', 'ACCEPTED', 'OFFER'].includes(body.status)) a.followUpAt = null;
       }
-      const { appliedAt, followUpAt, jobId: _j, ...rest } = body;
-      Object.assign(a, rest, appliedAt ? { appliedAt: new Date(appliedAt).toISOString() } : {}, followUpAt ? { followUpAt: new Date(followUpAt).toISOString() } : {}, { updatedAt: iso() });
+      const { jobId: _j, id: _i, ...patch } = body;
+      for (const k of ['appliedAt', 'followUpAt']) if (patch[k]) patch[k] = new Date(patch[k]).toISOString();
+      if ('jobUrl' in patch) patch.jobUrl = webUrl(patch.jobUrl);
+      Object.assign(a, patch, { updatedAt: iso() });
       return done(a);
     }
     return done(a, false);

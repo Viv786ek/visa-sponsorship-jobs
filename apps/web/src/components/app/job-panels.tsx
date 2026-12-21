@@ -1,7 +1,7 @@
 'use client';
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Building2, CheckCircle2, Copy, ExternalLink, FileCheck2, Globe2, Loader2, ShieldAlert, ShieldCheck, Wand2 } from 'lucide-react';
+import { Building2, CheckCircle2, Copy, ExternalLink, FileCheck2, Globe2, ShieldAlert, ShieldCheck, Wand2 } from 'lucide-react';
 import Link from 'next/link';
 import { useMemo } from 'react';
 import { toast } from 'sonner';
@@ -9,6 +9,7 @@ import { visaLabel } from '@/components/app/country-picker';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Skeleton } from '@/components/ui/progress';
 import { useApi, useToken } from '@/lib/api';
 
 export interface JobInsights {
@@ -46,7 +47,8 @@ export function VisaPanel({ job }: { job: VisaJob }) {
       <CardContent className="space-y-3 text-sm">
         <div className="flex flex-wrap gap-2">
           {label ? <Badge variant={label.variant}>{label.text}</Badge> : <Badge variant="secondary">Not stated in the posting</Badge>}
-          {job.relocation && <Badge variant="success">Relocation support</Badge>}
+          {label && !!job.visaConfidence && <span className="tnum text-muted-foreground">{job.visaConfidence}% confident</span>}
+          {job.relocation && <Badge variant="success">Relocation help</Badge>}
           {job.visaTypes?.map((t) => (
             <Badge key={t} variant="outline">
               {t}
@@ -85,22 +87,22 @@ export function CompanyInsights({ company, insights }: { company: string; insigh
     <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2 text-base">
-          <Building2 className="h-4 w-4" /> Recruiter insights: {company}
+          <Building2 className="h-4 w-4" /> {company} right now
         </CardTitle>
         <CardDescription>From all open roles in the job index.</CardDescription>
       </CardHeader>
       <CardContent className="space-y-3 text-sm">
         <div className="grid grid-cols-3 gap-2 text-center">
           <div className="rounded-md border p-2">
-            <div className="text-xl font-bold">{insights.openRoles}</div>
+            <div className="tnum font-display text-xl font-semibold">{insights.openRoles}</div>
             <div className="text-xs text-muted-foreground">open roles</div>
           </div>
           <div className="rounded-md border p-2">
-            <div className="text-xl font-bold">{insights.postedLast30Days}</div>
+            <div className="tnum font-display text-xl font-semibold">{insights.postedLast30Days}</div>
             <div className="text-xs text-muted-foreground">posted in 30 days</div>
           </div>
           <div className="rounded-md border p-2">
-            <div className="text-xl font-bold">{insights.sponsoringRoles}</div>
+            <div className="tnum font-display text-xl font-semibold">{insights.sponsoringRoles}</div>
             <div className="text-xs text-muted-foreground">visa-friendly roles</div>
           </div>
         </div>
@@ -115,11 +117,11 @@ export function CompanyInsights({ company, insights }: { company: string; insigh
           </p>
         )}
         <p className="text-muted-foreground">
-          {insights.postingAgeDays != null ? `Posted ${insights.postingAgeDays} day(s) ago` : 'Posting date not published'}
+          {insights.postingAgeDays != null ? insights.postingAgeDays === 0 ? 'Posted today' : `Posted ${insights.postingAgeDays} day${insights.postingAgeDays === 1 ? '' : 's'} ago` : 'Posting date not published'}
           {insights.ats ? ` · applications via ${insights.ats}` : ''}
         </p>
         {insights.tips.map((t, i) => (
-          <p key={i}>• {t}</p>
+          <p key={i}>{t}</p>
         ))}
       </CardContent>
     </Card>
@@ -156,7 +158,7 @@ function buildBookmarklet(f: ApplyKitData['fields']): string {
   return `javascript:${encodeURIComponent(src)}`;
 }
 
-export function ApplyKit({ job }: { job: { id: string; title: string; companyName: string; source: string; url: string; applyUrl?: string | null } }) {
+export function ApplyKit({ job, application }: { application: { id: string; status: string } | null; job: { id: string; title: string; companyName: string; source: string; url: string; applyUrl?: string | null } }) {
   const api = useApi();
   const { ready } = useToken();
   const qc = useQueryClient();
@@ -165,7 +167,8 @@ export function ApplyKit({ job }: { job: { id: string; title: string; companyNam
 
   const applied = useMutation({
     mutationFn: () =>
-      api('/applications', {
+      // Already tracked as "to apply": move it on instead of adding it twice.
+      api(application ? `/applications/${application.id}` : '/applications', application ? { method: 'PATCH', body: JSON.stringify({ status: 'APPLIED' }) } : {
         method: 'POST',
         body: JSON.stringify({
           jobId: job.id,
@@ -177,14 +180,16 @@ export function ApplyKit({ job }: { job: { id: string; title: string; companyNam
         }),
       }),
     onSuccess: () => {
-      toast.success('Marked as applied. A follow-up reminder is set for 7 days from now.');
+      toast.success('Marked as applied. We’ll remind you to follow up in a week.');
+      qc.invalidateQueries({ queryKey: ['job'] });
       qc.invalidateQueries({ queryKey: ['applications'] });
       qc.invalidateQueries({ queryKey: ['dashboard'] });
     },
     onError: (e) => toast.error((e as Error).message),
   });
 
-  if (kit.isLoading) return <Loader2 className="animate-spin" />;
+  const isApplied = !!application && application.status !== 'DRAFT';
+  if (kit.isLoading) return <Skeleton className="h-72" />;
   if (kit.error)
     return (
       <p className="text-sm text-muted-foreground">
@@ -244,12 +249,12 @@ export function ApplyKit({ job }: { job: { id: string; title: string; companyNam
               Drag this button to your bookmarks bar once. On any application form, click the bookmark to fill name, email, phone and links.
             </p>
             <a href={bookmarklet} onClick={(e) => e.preventDefault()} draggable className="inline-block cursor-grab rounded-md bg-secondary px-3 py-1.5 text-xs font-medium">
-              ⭐ Fill application
+              Fill application
             </a>
           </div>
           {!k.documents.tailoredResumeId && <p className="text-xs text-muted-foreground">Tip: generate a tailored resume first (Tailored resume tab) and attach it.</p>}
-          <Button variant="outline" className="w-full" onClick={() => applied.mutate()} disabled={applied.isPending || applied.isSuccess}>
-            <FileCheck2 /> {applied.isSuccess ? 'Tracked as applied' : 'I applied: track it'}
+          <Button variant="outline" className="w-full" onClick={() => applied.mutate()} disabled={applied.isPending || isApplied}>
+            <FileCheck2 /> {isApplied ? 'Marked as applied' : 'I applied'}
           </Button>
         </CardContent>
       </Card>

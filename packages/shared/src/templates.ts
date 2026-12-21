@@ -1,4 +1,5 @@
 import { enforceHonesty } from './guardrails';
+import { computeYearsOfExperience } from './resume-health';
 import type { InterviewPrep, JdAnalysis, Outreach, ParsedResume, TailoredResume } from './schemas';
 import { skillKey } from './skills';
 
@@ -20,11 +21,15 @@ export function tailorResume(r: ParsedResume, rawText: string, jd: JdAnalysis): 
   const jdKeys = new Set(jdSkills.map(skillKey));
   const relevant = r.skills.filter((s) => jdKeys.has(skillKey(s)));
   const rest = r.skills.filter((s) => !jdKeys.has(skillKey(s)));
-  const years = Math.max(1, Math.round(r.experience.length ? (Date.now() - new Date(`${r.experience[r.experience.length - 1].startDate ?? '2021-01'}-01`).getTime()) / 3.15e10 : 1));
+  // Rounded down, and left out when the resume has no dates: never claim more than it shows.
+  const years = Math.floor(computeYearsOfExperience(r));
+
+  const strengths = relevant.slice(0, 4).join(', ');
+  const experience = years ? ` with ${years}+ years of experience${strengths ? ` across ${strengths}` : ''}` : strengths ? ` experienced in ${strengths}` : '';
 
   const draft: TailoredResume = {
-    headline: `${r.experience[0]?.title ?? r.headline ?? 'Software Engineer'} · ${relevant.slice(0, 3).join(' · ') || r.skills.slice(0, 3).join(' · ')}`,
-    summary: `${r.headline ?? 'Engineer'} with ${years}+ years of experience${relevant.length ? ` across ${relevant.slice(0, 4).join(', ')}` : ''}. ${
+    headline: `${r.experience[0]?.title ?? r.headline ?? 'Professional'} · ${relevant.slice(0, 3).join(' · ') || r.skills.slice(0, 3).join(' · ')}`,
+    summary: `${r.headline ?? 'Professional'}${experience}. ${
       r.summary?.split('. ').slice(1).join('. ') ?? ''
     }`.trim(),
     skills: [...relevant, ...rest],
@@ -52,6 +57,12 @@ export function tailorResume(r: ParsedResume, rawText: string, jd: JdAnalysis): 
   return enforceHonesty(r, rawText, draft);
 }
 
+/** "Cut costs by 30%." → "cut costs by 30%", to continue a sentence. Acronyms keep their capitals. */
+const asClause = (s: string) => {
+  const t = s.trim().replace(/[.;,\s]+$/, '');
+  return /^[A-Z][a-z]/.test(t) ? t.charAt(0).toLowerCase() + t.slice(1) : t;
+};
+
 export function coverLetter(r: ParsedResume, job: JobLite, jd: JdAnalysis) {
   const matched = r.skills.filter((s) => [...jd.requiredSkills, ...jd.preferredSkills].some((j) => skillKey(j) === skillKey(s)));
   const best = r.experience[0];
@@ -63,8 +74,8 @@ export function coverLetter(r: ParsedResume, job: JobLite, jd: JdAnalysis) {
 
 I'm applying for the ${job.title} role. ${matched.length ? `Your team needs ${matched.slice(0, 3).join(', ')}, and that is the work I do every day.` : 'The problems your team is solving are the kind I want to work on next.'}
 
-At ${best?.company ?? 'my current company'}, as ${best?.title ?? 'an engineer'}, I ${proof ? proof.charAt(0).toLowerCase() + proof.slice(1) : 'own features end to end'}.${
-      second ? ` Before that, at ${r.experience[1].company}, I ${second.charAt(0).toLowerCase() + second.slice(1)}.` : ''
+At ${best?.company ?? 'my current company'}, as ${best?.title ?? 'an engineer'}, I ${proof ? asClause(proof) : 'own features end to end'}.${
+      second ? ` Before that, at ${r.experience[1].company}, I ${asClause(second)}.` : ''
     }
 
 I'd like to bring the same ownership to ${job.companyName}. I would welcome a short conversation about how I can help your team ship.
@@ -79,10 +90,10 @@ export function outreach(r: ParsedResume, job: JobLite): Outreach {
   const proof = r.experience[0]?.bullets.find((b) => /\d/.test(b)) ?? r.experience[0]?.bullets[0] ?? '';
   return {
     linkedinConnectionNote: `Hi! I'm ${first}, a ${r.headline ?? 'developer'} interested in the ${job.title} role at ${job.companyName}. I'd love to connect.`.slice(0, 280),
-    linkedinMessage: `Hi, thanks for connecting! I applied for the ${job.title} role at ${job.companyName}. Recently I ${proof.charAt(0).toLowerCase() + proof.slice(1)}. Would you be open to a quick chat about the team's priorities?`,
+    linkedinMessage: `Hi, thanks for connecting! I applied for the ${job.title} role at ${job.companyName}. Recently I ${asClause(proof)}. Would you be open to a quick chat about the team's priorities?`,
     recruiterEmail: {
       subject: `${job.title} — ${r.fullName ?? first}`,
-      body: `Hi,\n\nI've applied for the ${job.title} position at ${job.companyName}. In my current role I ${proof.charAt(0).toLowerCase() + proof.slice(1)}.\n\nI've attached a resume tailored to the role. Could we find 15 minutes this week?\n\nBest,\n${r.fullName ?? first}\n${r.phone ?? ''}`,
+      body: `Hi,\n\nI've applied for the ${job.title} position at ${job.companyName}. ${r.experience[0]?.current ? 'In my current role' : 'In my last role'} I ${asClause(proof)}.\n\nI've attached a resume tailored to the role. Could we find 15 minutes this week?\n\nBest,\n${r.fullName ?? first}\n${r.phone ?? ''}`,
     },
     followUpEmails: [
       { sendAfterDays: 5, subject: `Re: ${job.title}`, body: `Hi,\n\nFollowing up on my application for ${job.title}. I'm still very interested and happy to share more about my work.\n\nBest,\n${first}` },

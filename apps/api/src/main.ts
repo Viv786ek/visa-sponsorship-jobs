@@ -6,15 +6,18 @@ import { Logger } from 'nestjs-pino';
 import { AppModule } from './app.module';
 import { AllExceptionsFilter } from './common/http-exception.filter';
 import { AppConfig } from './config/config.service';
+import { ApiWithWorkerModule } from './workers/worker.module';
 
 async function bootstrap() {
-  const app = await NestFactory.create<NestExpressApplication>(AppModule, { bufferLogs: true });
+  const app = await NestFactory.create<NestExpressApplication>(process.env.RUN_WORKER === 'true' ? ApiWithWorkerModule : AppModule, { bufferLogs: true });
   const config = app.get(AppConfig);
 
   app.useLogger(app.get(Logger));
+  app.set('trust proxy', config.get('TRUST_PROXY'));
   app.use(helmet());
   app.enableCors({
-    origin: config.get('CORS_ORIGINS').split(',').map((s) => s.trim()),
+    // Browsers send origins without a trailing slash.
+    origin: (config.get('CORS_ORIGINS') || config.get('APP_URL')).split(',').map((s) => new URL(s.trim()).origin),
     credentials: true,
   });
   app.setGlobalPrefix('api/v1', { exclude: ['health'] });

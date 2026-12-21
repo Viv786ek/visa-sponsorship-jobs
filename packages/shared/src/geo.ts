@@ -7,6 +7,7 @@ import en from 'i18n-iso-countries/langs/en.json';
  */
 countries.registerLocale(en);
 
+/** Where a remote role can be done from. `null` on a remote role means the posting does not say, which is not the same as worldwide. */
 export type RemoteScope = 'GLOBAL' | 'REGION' | 'COUNTRY' | null;
 
 export interface ParsedLocation {
@@ -40,9 +41,11 @@ const REGION_PATTERNS: Array<[RegExp, string]> = [
   [/\b(eu|european union)\b/i, 'EU'],
   [/\beurope(an)?\b/i, 'EUROPE'],
   [/\bemea\b/i, 'EMEA'],
+  [/\b(CET|CEST|central european time)\b/i, 'EUROPE'],
   [/\b(apac|asia[- ]pacific|asia)\b/i, 'APAC'],
   [/\b(latam|latin america|south america)\b/i, 'LATAM'],
-  [/\b(north america|americas)\b/i, 'NA'],
+  [/\b(north america|namer|americas?(?! of))\b|\bAMER\b|\b(EST|EDT|PST|PDT|CST|(eastern|pacific|central|mountain) time|US hours)\b/, 'NA'],
+  [/\b(north america|namer|americas)\b/i, 'NA'],
   [/\b(middle east|gcc|gulf|mena)\b/i, 'GCC'],
   [/\bafrica\b/i, 'AFRICA'],
 ];
@@ -53,6 +56,10 @@ const ALIASES: Record<string, string> = {
   uae: 'AE', 'u.a.e.': 'AE', emirates: 'AE', ksa: 'SA', 'saudi': 'SA',
   holland: 'NL', 'the netherlands': 'NL', deutschland: 'DE', schweiz: 'CH', suisse: 'CH', svizzera: 'CH', österreich: 'AT',
   'south korea': 'KR', korea: 'KR', russia: 'RU', vietnam: 'VN', 'czech republic': 'CZ', czechia: 'CZ', turkey: 'TR', türkiye: 'TR',
+  moldova: 'MD', bosnia: 'BA', 'bosnia and herzegovina': 'BA', iran: 'IR', syria: 'SY', tanzania: 'TZ', venezuela: 'VE', bolivia: 'BO', palestine: 'PS',
+  nederland: 'NL', españa: 'ES', italia: 'IT', polska: 'PL', belgië: 'BE', belgique: 'BE', danmark: 'DK', sverige: 'SE', norge: 'NO', suomi: 'FI', brasil: 'BR', méxico: 'MX', česko: 'CZ',
+  bavaria: 'DE', bayern: 'DE', 'baden-württemberg': 'DE', hessen: 'DE', hesse: 'DE', saxony: 'DE', sachsen: 'DE', 'nordrhein-westfalen': 'DE', 'north rhine-westphalia': 'DE', niedersachsen: 'DE', 'lower saxony': 'DE', brandenburg: 'DE', thüringen: 'DE', 'rheinland-pfalz': 'DE',
+  occitanie: 'FR', 'île-de-france': 'FR', 'auvergne-rhône-alpes': 'FR', bretagne: 'FR', normandie: 'FR', 'noord-brabant': 'NL', 'noord-holland': 'NL', 'zuid-holland': 'NL', gelderland: 'NL', flanders: 'BE',
   'hong kong sar': 'HK', taiwan: 'TW', macau: 'MO', 'ivory coast': 'CI', 'côte d’ivoire': 'CI',
 };
 
@@ -70,17 +77,19 @@ const AU_STATES = ['new south wales', 'victoria', 'queensland', 'western austral
 /** Cities that commonly appear without a country in postings. */
 const CITIES: Record<string, string> = {
   'san francisco': 'US', 'new york': 'US', nyc: 'US', seattle: 'US', austin: 'US', boston: 'US', chicago: 'US', 'los angeles': 'US', denver: 'US', atlanta: 'US', miami: 'US',
+  houston: 'US', dallas: 'US', bellevue: 'US', redmond: 'US', 'san mateo': 'US', 'santa clara': 'US', 'redwood city': 'US', boulder: 'US', boise: 'US', philadelphia: 'US', phoenix: 'US', nashville: 'US', pittsburgh: 'US', minneapolis: 'US', detroit: 'US', raleigh: 'US', charlotte: 'US', tampa: 'US', orlando: 'US', 'las vegas': 'US', 'jersey city': 'US', 'washington d.c.': 'US', 'washington, d.c.': 'US', 'east coast': 'US', 'west coast': 'US', 'any state': 'US',
   'palo alto': 'US', 'mountain view': 'US', 'menlo park': 'US', sunnyvale: 'US', 'san jose': 'US', 'san diego': 'US', 'washington dc': 'US', portland: 'US', 'salt lake city': 'US',
   'bay area': 'US', 'sf bay area': 'US', toronto: 'CA', vancouver: 'CA', montreal: 'CA', ottawa: 'CA', calgary: 'CA', waterloo: 'CA',
   london: 'GB', manchester: 'GB', edinburgh: 'GB', cambridge: 'GB', oxford: 'GB', bristol: 'GB', birmingham: 'GB', leeds: 'GB', glasgow: 'GB', belfast: 'GB',
   berlin: 'DE', munich: 'DE', münchen: 'DE', hamburg: 'DE', frankfurt: 'DE', cologne: 'DE', köln: 'DE', stuttgart: 'DE', düsseldorf: 'DE', dusseldorf: 'DE', leipzig: 'DE',
-  amsterdam: 'NL', rotterdam: 'NL', utrecht: 'NL', eindhoven: 'NL', 'the hague': 'NL', 'den haag': 'NL', delft: 'NL',
-  luxembourg: 'LU', zurich: 'CH', zürich: 'CH', geneva: 'CH', genève: 'CH', basel: 'CH', lausanne: 'CH', bern: 'CH', zug: 'CH',
+  hanover: 'DE', hannover: 'DE', nuremberg: 'DE', nürnberg: 'DE', darmstadt: 'DE', bochum: 'DE', bonn: 'DE', karlsruhe: 'DE', dresden: 'DE', cottbus: 'DE', freiburg: 'DE', münster: 'DE', ravensburg: 'DE', essen: 'DE', dortmund: 'DE', konstanz: 'DE', augsburg: 'DE', mannheim: 'DE', heidelberg: 'DE', kassel: 'DE', wuppertal: 'DE', bremen: 'DE', aachen: 'DE', potsdam: 'DE', regensburg: 'DE', ulm: 'DE', bielefeld: 'DE', wiesbaden: 'DE', mainz: 'DE', walldorf: 'DE',
+  amsterdam: 'NL', rotterdam: 'NL', utrecht: 'NL', eindhoven: 'NL', 'the hague': 'NL', 'den haag': 'NL', delft: 'NL', "'s-hertogenbosch": 'NL', groningen: 'NL', haarlem: 'NL', tilburg: 'NL', breda: 'NL', arnhem: 'NL', nijmegen: 'NL',
+  luxembourg: 'LU', zurich: 'CH', zürich: 'CH', geneva: 'CH', genève: 'CH', basel: 'CH', lausanne: 'CH', bern: 'CH', zug: 'CH', lucerne: 'CH', luzern: 'CH', nyon: 'CH', 'sankt gallen': 'CH', 'st. gallen': 'CH', frauenfeld: 'CH', solothurn: 'CH', schlieren: 'CH', baar: 'CH', winterthur: 'CH', lugano: 'CH',
   dubai: 'AE', 'abu dhabi': 'AE', sharjah: 'AE', riyadh: 'SA', jeddah: 'SA', doha: 'QA', manama: 'BH', muscat: 'OM', 'kuwait city': 'KW', 'tel aviv': 'IL', cairo: 'EG',
   sydney: 'AU', melbourne: 'AU', brisbane: 'AU', perth: 'AU', adelaide: 'AU', canberra: 'AU', auckland: 'NZ', wellington: 'NZ', christchurch: 'NZ',
   singapore: 'SG', 'hong kong': 'HK', tokyo: 'JP', seoul: 'KR', taipei: 'TW', 'kuala lumpur': 'MY', jakarta: 'ID', bangkok: 'TH', manila: 'PH', 'ho chi minh city': 'VN', hanoi: 'VN',
   bengaluru: 'IN', bangalore: 'IN', mumbai: 'IN', pune: 'IN', hyderabad: 'IN', chennai: 'IN', delhi: 'IN', 'new delhi': 'IN', gurgaon: 'IN', gurugram: 'IN', noida: 'IN', kolkata: 'IN', ahmedabad: 'IN',
-  paris: 'FR', lyon: 'FR', madrid: 'ES', barcelona: 'ES', lisbon: 'PT', porto: 'PT', dublin: 'IE', cork: 'IE', stockholm: 'SE', copenhagen: 'DK', oslo: 'NO', helsinki: 'FI',
+  paris: 'FR', lyon: 'FR', bordeaux: 'FR', lille: 'FR', toulouse: 'FR', nantes: 'FR', strasbourg: 'FR', montpellier: 'FR', marseille: 'FR', rennes: 'FR', grenoble: 'FR', nanterre: 'FR', roubaix: 'FR', 'sophia antipolis': 'FR', antwerp: 'BE', ghent: 'BE', valencia: 'ES', malaga: 'ES', málaga: 'ES', gothenburg: 'SE', malmö: 'SE', aarhus: 'DK', espoo: 'FI', wroclaw: 'PL', wrocław: 'PL', gdansk: 'PL', gdańsk: 'PL', poznan: 'PL', brno: 'CZ', 'cluj-napoca': 'RO', turin: 'IT', cardiff: 'GB', newcastle: 'GB', liverpool: 'GB', nottingham: 'GB', galway: 'IE', limerick: 'IE', cdmx: 'MX', guadalajara: 'MX', medellin: 'CO', medellín: 'CO', 'rio de janeiro': 'BR', kochi: 'IN', jaipur: 'IN', coimbatore: 'IN', indore: 'IN', nagpur: 'IN', madrid: 'ES', barcelona: 'ES', lisbon: 'PT', porto: 'PT', dublin: 'IE', cork: 'IE', stockholm: 'SE', copenhagen: 'DK', oslo: 'NO', helsinki: 'FI',
   warsaw: 'PL', krakow: 'PL', kraków: 'PL', prague: 'CZ', vienna: 'AT', wien: 'AT', brussels: 'BE', milan: 'IT', rome: 'IT', budapest: 'HU', bucharest: 'RO', athens: 'GR', tallinn: 'EE',
   vilnius: 'LT', riga: 'LV', sofia: 'BG', zagreb: 'HR', belgrade: 'RS', kyiv: 'UA', istanbul: 'TR', 'são paulo': 'BR', 'sao paulo': 'BR', 'mexico city': 'MX', 'buenos aires': 'AR',
   bogota: 'CO', bogotá: 'CO', santiago: 'CL', lagos: 'NG', nairobi: 'KE', 'cape town': 'ZA', johannesburg: 'ZA',
@@ -119,8 +128,13 @@ export function toCountryCode(value: string | null | undefined): string | null {
 
 const US_STATE_NAMES = new Set(Object.values(US_STATES));
 
-/** Name patterns (countries, aliases, cities), longest first, compiled once. */
-const NAME_PATTERNS: Array<[RegExp, string]> = [...NAME_INDEX.entries(), ...Object.entries(CITIES)]
+/** State names inside longer text. "Georgia" and "Washington" stay out: alone they are ambiguous. */
+const STATES_IN_TEXT = [...US_STATE_NAMES].filter((n) => !['georgia', 'washington', 'maine'].includes(n)).map((n): [string, string] => [n, 'US']);
+/** Short names written in capitals inside a phrase: "Remote US", "USA Only", "US-WA-Bellevue". */
+const CAPS_PATTERN = /(?:^|[^\p{L}])(USA|US|U\.S\.?(?:A\.?)?|NYC|SF|UK|U\.K\.|UAE|U\.A\.E\.|KSA)(?=$|[^\p{L}])/gu;
+
+/** Name patterns (countries, aliases, cities, states), longest first, compiled once. */
+const NAME_PATTERNS: Array<[RegExp, string]> = [...NAME_INDEX.entries(), ...Object.entries(CITIES), ...STATES_IN_TEXT]
   .filter(([name]) => name.length >= 4)
   .sort((a, b) => b[0].length - a[0].length)
   .map(([name, code]) => [new RegExp(`(^|[^\\p{L}])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^\\p{L}]|$)`, 'iu'), code]);
@@ -156,12 +170,17 @@ function detectByCode(part: string, afterComma: boolean): string | null {
 export function parseLocation(...inputs: Array<string | null | undefined>): ParsedLocation {
   const raw = inputs.filter(Boolean).join(' | ');
   const lower = raw.toLowerCase();
-  const remote = /\b(remote|anywhere|worldwide|work from home|wfh|distributed|fully remote|global)\b/.test(lower);
+  const remote = /\b(remote|remoto|anywhere|worldwide|work from home|wfh|home ?office|t[ée]l[ée]travail|distributed|global(?! (team|office|hq)))\b/.test(lower);
   const hybrid = /\bhybrid\b/.test(lower);
-  const globalScope = /\b(anywhere|worldwide|global(ly)?|any location|world ?wide|all countries)\b/.test(lower) || /^\s*remote\s*$/i.test(raw.trim());
+  // "Anywhere in France" names a country; only "anywhere" on its own, or in the world, is worldwide.
+  const globalScope = /\b(anywhere(?! in (?!the world))|global(ly)?(?! (team|office|hq))|any location|world ?wide|all countries)\b/.test(lower);
 
   const regions = REGION_PATTERNS.filter(([re]) => re.test(raw)).map(([, key]) => key);
   const found = new Set<string>();
+  // Names that contain "and" would be cut in half below.
+  if (/\bbosnia\b/i.test(raw)) found.add('BA');
+  if (/\btrinidad\b/i.test(raw)) found.add('TT');
+  for (const m of raw.matchAll(CAPS_PATTERN)) found.add(m[1].startsWith('UA') || m[1].startsWith('U.A') ? 'AE' : m[1] === 'KSA' ? 'SA' : m[1].startsWith('UK') || m[1].startsWith('U.K') ? 'GB' : 'US');
   const segments = raw.split(/[|;/•]|\s+-\s+|\s+–\s+|\(|\)|\bor\b|\band\b/i);
   for (const seg of segments) {
     const parts = seg.split(',').map((p) => p.trim()).filter(Boolean);
@@ -179,10 +198,14 @@ export function parseLocation(...inputs: Array<string | null | undefined>): Pars
   if (remote) {
     if (countriesFound.length && !globalScope) remoteScope = 'COUNTRY';
     else if (regions.length && !globalScope) remoteScope = 'REGION';
-    else remoteScope = 'GLOBAL';
+    else if (globalScope) remoteScope = 'GLOBAL';
   }
   return { countries: countriesFound, regions, remote, hybrid, remoteScope, city: remote && !countriesFound.length ? null : city };
 }
+
+/** Remote role whose posting does not say where you may work from. Worth showing, never as "worldwide". */
+export const remoteUnstated = (job: { workMode?: string | null; remoteScope?: string | null; countries?: string[] | null }) =>
+  job.workMode === 'REMOTE' && !job.remoteScope && !job.countries?.length;
 
 /** True when a job is open to someone in `countryCode` (on-site there, or remote covering it). */
 export function jobOpenInCountry(
