@@ -11,6 +11,11 @@ export class AppConfig {
     return this.config.get(key, { infer: true });
   }
 
+  /** Where browsers reach this API. */
+  get apiUrl(): string {
+    return (this.get('API_PUBLIC_URL') ?? this.get('RENDER_EXTERNAL_URL') ?? `http://localhost:${this.get('PORT')}`).replace(/\/+$/, '');
+  }
+
   get isProd(): boolean {
     return this.get('NODE_ENV') === 'production';
   }

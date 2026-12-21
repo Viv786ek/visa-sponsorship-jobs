@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { Brand } from '@/components/app/brand';
+import { WakeNotice } from '@/components/app/wake-notice';
 
 export function AuthShell({ title, description, children }: { title: string; description?: string; children: React.ReactNode }) {
   return (
@@ -23,6 +24,7 @@ export function AuthShell({ title, description, children }: { title: string; des
           <Link href="/" className="mb-10 inline-block lg:hidden">
             <Brand />
           </Link>
+          <WakeNotice />
           <h1 className="font-display text-3xl font-semibold tracking-tight">{title}</h1>
           {description && <p className="mt-2 text-muted-foreground">{description}</p>}
           <div className="mt-8">{children}</div>

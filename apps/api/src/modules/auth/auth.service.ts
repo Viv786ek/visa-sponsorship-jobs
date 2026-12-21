@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, UnauthorizedException, ServiceUnavailableException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import type { AuthTokenType, User } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
@@ -165,6 +165,8 @@ export class AuthService {
 
   /** Always answers the same way, so it cannot be used to find out who has an account. */
   async forgotPassword(email: string) {
+    // Development prints the link instead of sending it.
+    if (this.config.isProd && !this.mail.isConfigured()) throw new ServiceUnavailableException('This site cannot send email yet, so passwords cannot be reset.');
     const user = await this.prisma.user.findUnique({ where: { email: email.toLowerCase().trim() } });
     if (user) {
       const token = await this.createToken(user.id, 'RESET_PASSWORD');

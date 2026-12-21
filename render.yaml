@@ -1,12 +1,13 @@
-# Render Blueprint: the whole product in one project. Web app, API with background jobs, Postgres and Redis.
+# Render Blueprint: the whole product on free plans. Web app, API with background jobs, and Redis.
+# The database is a free Neon project, because Render deletes its own free databases after 30 days.
 #
-# New → Blueprint → pick this repository. Render creates everything below, generates the secrets,
-# and asks for the values marked `sync: false`. docs/DEPLOYMENT.md says what to enter.
+# New → Blueprint → pick this repository, then paste the Neon address when asked. That is the only
+# value to enter; docs/DEPLOYMENT.md has the steps.
 #
-# Pushes to main deploy on their own once the GitHub checks have passed.
+# Free servers sleep after 15 minutes without visitors and need a minute or two to wake up.
+# Job collection is too heavy for them, so GitHub Actions does it and the API imports the result.
 #
-# Growing: set RUN_WORKER to 'false' on the API and uncomment the worker, so scoring and job
-# collection get their own machine. Nothing else changes.
+# If Render gives the services other addresses than the two below, correct them here.
 
 envVarGroups:
   - name: job-copilot-shared
@@ -17,53 +18,41 @@ envVarGroups:
       # Visitor → Cloudflare → two Render proxies. Sign-in limits count per visitor with this number.
       - key: TRUST_PROXY
         value: '3'
-
-databases:
-  - name: job-copilot-db
-    plan: 0.5c-1g
-    region: frankfurt
-    postgresMajorVersion: '16'
-    databaseName: copilot
-    ipAllowList: [] # reachable only from the services below
+      - key: NODE_VERSION
+        value: '22'
 
 services:
   - type: web
-    name: job-copilot-web
+    name: visa-job-copilot
     runtime: node
-    plan: 0.5c-512mb
+    plan: free
     region: frankfurt
     buildCommand: npm ci --include=dev && npm run build -w @copilot/web
     startCommand: npm run start:render -w @copilot/web
     healthCheckPath: /login
     autoDeployTrigger: checksPass
     envVars:
-      - key: NODE_VERSION
-        value: '22'
       - key: NODE_ENV
         value: production
       - key: AUTH_SECRET
         generateValue: true
-      # The web server talks to the API over Render's private network.
-      - key: API_HOSTPORT
-        fromService: { type: web, name: job-copilot-api, property: hostport }
-      # The next four are built into the pages: after changing one, deploy the web app again.
-      - key: NEXT_PUBLIC_SITE_URL # https://www.example.com
-        sync: false
-      - key: NEXT_PUBLIC_API_URL # https://api.example.com
-        sync: false
-      - key: NEXT_PUBLIC_CONTACT_EMAIL
-        sync: false
-      - key: NEXT_PUBLIC_AUTH_PROVIDERS # add google,github together with their AUTH_* keys
+      # Built into the pages: after changing one, deploy the web app again.
+      - key: NEXT_PUBLIC_SITE_URL
+        value: https://visa-job-copilot.onrender.com
+      - key: NEXT_PUBLIC_API_URL
+        value: https://visa-job-copilot-api.onrender.com
+      - key: NEXT_PUBLIC_AUTH_PROVIDERS # google,github once their AUTH_* keys are set
         value: ''
       - fromGroup: job-copilot-shared
 
   - type: web
-    name: job-copilot-api
-    runtime: docker
-    plan: 1c-2g
+    name: visa-job-copilot-api
+    runtime: node
+    plan: free
     region: frankfurt
-    dockerfilePath: apps/api/Dockerfile # applies database migrations, then starts
-    dockerContext: .
+    # Database migrations run in the build, so waking up from sleep stays quick.
+    buildCommand: npm ci --include=dev && npm run build -w @copilot/shared && npm run build -w @copilot/connectors && npm run build -w @copilot/api && npm run prisma:deploy -w @copilot/api
+    startCommand: cd apps/api && node --max-old-space-size=320 dist/main.js
     healthCheckPath: /health
     autoDeployTrigger: checksPass
     envVars:
@@ -73,46 +62,21 @@ services:
         value: 'true'
       - key: JWT_SECRET
         generateValue: true
-      - key: DATABASE_URL
-        fromDatabase: { name: job-copilot-db, property: connectionString }
+      - key: DATABASE_URL # the Neon address with "Connection pooling" switched off
+        sync: false
       - key: DIRECT_DATABASE_URL
-        fromDatabase: { name: job-copilot-db, property: connectionString }
+        fromService: { type: web, name: visa-job-copilot-api, envVarKey: DATABASE_URL }
       - key: REDIS_URL
         fromService: { type: keyvalue, name: job-copilot-redis, property: connectionString }
-      - key: APP_URL # same as NEXT_PUBLIC_SITE_URL
-        sync: false
-      - key: S3_ENDPOINT # https://<account>.r2.cloudflarestorage.com
-        sync: false
-      - key: S3_REGION
-        value: auto
-      - key: S3_BUCKET
-        value: job-copilot
-      - key: S3_ACCESS_KEY_ID
-        sync: false
-      - key: S3_SECRET_ACCESS_KEY
-        sync: false
-      - key: SMTP_URL # smtps://user:password@smtp.example.com:465
-        sync: false
-      - key: MAIL_FROM # Job Copilot <hello@example.com>
-        sync: false
+      - key: APP_URL
+        value: https://visa-job-copilot.onrender.com
+      - key: JOB_FEED_URL
+        value: https://viv786ek.github.io/visa-sponsorship-jobs/data
       - fromGroup: job-copilot-shared
-
-  # - type: worker
-  #   name: job-copilot-worker
-  #   runtime: docker
-  #   plan: 1c-2g
-  #   region: frankfurt
-  #   dockerfilePath: apps/api/Dockerfile
-  #   dockerContext: .
-  #   dockerCommand: node dist/worker.js
-  #   autoDeployTrigger: checksPass
-  #   envVars: repeat the API's list, and read JWT_SECRET from the API:
-  #     - key: JWT_SECRET
-  #       fromService: { type: web, name: job-copilot-api, envVarKey: JWT_SECRET }
 
   - type: keyvalue
     name: job-copilot-redis
-    plan: 256mb
+    plan: free
     region: frankfurt
     maxmemoryPolicy: noeviction # the job queue must never lose entries
     ipAllowList: []

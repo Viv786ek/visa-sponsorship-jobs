@@ -5,6 +5,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { join, resolve } from 'path';
+import { gzipSync } from 'zlib';
 import { buildDataset } from '../dataset';
 import { harvest } from '../harvest';
 import type { CompanyBoard } from '../types';
@@ -34,6 +35,9 @@ async function main() {
   writeFileSync(join(outDir, 'meta.json'), JSON.stringify(meta));
   writeFileSync(join(outDir, 'index.json'), JSON.stringify(index));
   for (const [shard, data] of shards) writeFileSync(join(outDir, 'jobs', `${shard}.json`), JSON.stringify(data));
+
+  // Complete records, one per line, for servers that import jobs instead of collecting them (JOB_FEED_URL).
+  writeFileSync(join(outDir, 'feed.ndjson.gz'), gzipSync(result.jobs.map((j) => JSON.stringify(j)).join('\n')));
 
   log(`jobs: ${meta.totalJobs}, companies: ${meta.companies}, countries: ${meta.countries.length}`);
   for (const s of meta.sources) log(`  ${s.source.padEnd(16)} ${s.ok ? 'ok ' : s.skipped ? 'off' : 'ERR'} ${s.jobs}${s.skipped ? ` (${s.skipped})` : ''}${s.error ? ` ${s.error}` : ''}`);

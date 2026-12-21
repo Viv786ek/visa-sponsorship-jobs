@@ -28,11 +28,11 @@ Free AI job search for **visa sponsorship jobs**, **remote jobs** and **relocati
 ## Architecture
 
 ```
-Next.js (Render) ──Bearer JWT──▶ NestJS API (Render) ──▶ PostgreSQL (Render)
+Next.js (Render) ──Bearer JWT──▶ NestJS API (Render) ──▶ PostgreSQL (Neon)
    Auth.js v5                       │      │                Redis (cache, quotas)
                                     │      └─enqueue──▶ BullMQ ──▶ NestJS Worker
                                     ▼                              │  ├─ resume parsing
-                       S3 / R2 (resumes, DOCX)                     │  ├─ job ingestion + dedupe
+                       Files: Postgres, S3 or R2                   │  ├─ job ingestion + dedupe
                                                                    │  ├─ JD analysis + match fan-out
               n8n ──x-internal-key──▶ /internal/*                  │  └─ auto-drafts
               (schedules, digests, follow-ups, email)              ▼
