@@ -3,7 +3,7 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { APPLICATION_STATUSES } from '@copilot/shared';
 import { z } from 'zod';
 import { AuthUser, CurrentUser } from '../../common/auth';
-import { ZodPipe } from '../../common/zod.pipe';
+import { HttpUrl, ZodPipe } from '../../common/zod.pipe';
 import { ApplicationsService } from './applications.service';
 
 const ApplicationBody = z.object({
@@ -11,17 +11,27 @@ const ApplicationBody = z.object({
   company: z.string().min(1).max(200),
   role: z.string().min(1).max(200),
   source: z.string().min(1).max(50),
-  jobUrl: z.string().url().optional(),
+  jobUrl: HttpUrl.optional(),
   status: z.enum(APPLICATION_STATUSES).optional(),
   appliedAt: z.coerce.date().optional(),
   followUpAt: z.coerce.date().optional(),
   recruiterName: z.string().max(100).optional(),
   recruiterEmail: z.string().email().optional(),
-  recruiterLinkedin: z.string().url().optional(),
+  recruiterLinkedin: HttpUrl.optional(),
   salaryExpected: z.string().max(50).optional(),
   notes: z.string().max(5000).optional(),
 });
-const ApplicationPatch = ApplicationBody.partial();
+/** `null` clears a field. */
+const ApplicationPatch = ApplicationBody.partial().extend({
+  jobUrl: HttpUrl.nullish(),
+  followUpAt: z.coerce.date().nullish(),
+  appliedAt: z.coerce.date().nullish(),
+  recruiterName: z.string().max(100).nullish(),
+  recruiterEmail: z.string().email().nullish(),
+  recruiterLinkedin: HttpUrl.nullish(),
+  salaryExpected: z.string().max(50).nullish(),
+  notes: z.string().max(5000).nullish(),
+});
 const ListQuery = z.object({ status: z.enum(APPLICATION_STATUSES).optional(), q: z.string().max(100).optional() });
 const InterviewBody = z.object({
   round: z.string().min(1).max(100),
@@ -61,6 +71,18 @@ export class ApplicationsController {
   @Patch('interviews/:interviewId')
   updateInterview(@CurrentUser() u: AuthUser, @Param('interviewId') id: string, @Body(new ZodPipe(InterviewPatch)) b: z.infer<typeof InterviewPatch>) {
     return this.apps.updateInterview(u.id, id, b);
+  }
+
+  @HttpCode(204)
+  @Delete('interviews/:interviewId')
+  removeInterview(@CurrentUser() u: AuthUser, @Param('interviewId') id: string) {
+    return this.apps.removeInterview(u.id, id);
+  }
+
+  @HttpCode(200)
+  @Post(':id/follow-up-sent')
+  followUpSent(@CurrentUser() u: AuthUser, @Param('id') id: string) {
+    return this.apps.followUpSent(u.id, id);
   }
 
   @Get(':id')

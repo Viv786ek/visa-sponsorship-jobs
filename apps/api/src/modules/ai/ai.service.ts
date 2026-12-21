@@ -6,6 +6,8 @@ import { CacheService } from '../../core/cache.service';
 import { PrismaService } from '../../core/prisma.service';
 import { LLM_PROVIDERS, LlmProvider } from './providers/provider';
 
+const quotaKey = (userId: string) => `quota:${userId}:${new Date().toISOString().slice(0, 7)}`;
+
 export interface GenerateOptions {
   feature: string;
   userId?: string;
@@ -141,13 +143,19 @@ export class AiService {
     }
   }
 
+  /** What the Settings page shows. Quotas apply only when an AI provider is configured. */
+  async usage(userId: string, plan: string) {
+    const used = Number((await this.cache.client.get(quotaKey(userId)).catch(() => null)) ?? 0);
+    const limit = this.config.get('FREE_PLAN_MONTHLY_AI_CALLS');
+    return { plan, aiEnabled: this.isConfigured(), used: Math.min(used, limit), limit: plan === 'FREE' ? limit : null };
+  }
+
   private async enforceQuota(userId: string) {
     const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { plan: true } });
     if (!user || user.plan !== 'FREE') return;
-    const month = new Date().toISOString().slice(0, 7);
-    const count = await this.cache.incrWindow(`quota:${userId}:${month}`, 60 * 60 * 24 * 32);
+    const count = await this.cache.incrWindow(quotaKey(userId), 60 * 60 * 24 * 32);
     if (count > this.config.get('FREE_PLAN_MONTHLY_AI_CALLS')) {
-      throw new HttpException('Monthly AI quota reached. Upgrade to Pro for unlimited generations.', HttpStatus.PAYMENT_REQUIRED);
+      throw new HttpException('You have used all AI generations for this month. They reset on the 1st.', HttpStatus.PAYMENT_REQUIRED);
     }
   }
 

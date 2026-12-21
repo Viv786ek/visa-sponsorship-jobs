@@ -7,21 +7,10 @@
  * Only public pages are fetched; nothing logs in or bypasses bot protection.
  */
 import { createHash } from 'crypto';
-import { isIP } from 'net';
 import { detectAtsFromUrl, fetchCompanyBoard } from './ats';
 import { decodeEntities, htmlToText, http, toIso } from './http';
+import { assertPublicUrl, safeGetText } from './safe-fetch';
 import type { RawJob, SourceId } from './types';
-
-export function assertPublicUrl(raw: string): URL {
-  const u = new URL(raw);
-  if (!['http:', 'https:'].includes(u.protocol)) throw new Error('Only http(s) URLs are supported');
-  const h = u.hostname.toLowerCase();
-  const blocked =
-    h === 'localhost' || h.endsWith('.local') || h.endsWith('.internal') ||
-    (isIP(h) !== 0 && /^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|0\.|::1$|f[cd]|fe80)/i.test(h));
-  if (blocked) throw new Error('Private or local addresses are not allowed');
-  return u;
-}
 
 const SOURCE_BY_HOST: Array<[RegExp, SourceId]> = [
   [/greenhouse\.io$/, 'GREENHOUSE'],
@@ -35,6 +24,16 @@ const SOURCE_BY_HOST: Array<[RegExp, SourceId]> = [
 
 function sourceFor(url: URL): SourceId {
   return SOURCE_BY_HOST.find(([re]) => re.test(url.hostname))?.[1] ?? 'CAREER_PAGE';
+}
+
+/** Resolves a URL found in page content; anything that is not http(s) falls back to the page itself. */
+function httpUrl(v: unknown, base: string): string {
+  try {
+    const u = new URL(String(v ?? ''), base);
+    return /^https?:$/.test(u.protocol) ? u.toString() : base;
+  } catch {
+    return base;
+  }
 }
 
 const id = (s: string) => createHash('sha1').update(s).digest('hex').slice(0, 20);
@@ -72,12 +71,12 @@ export function postingToRawJob(p: any, pageUrl: string, source: SourceId = 'CAR
     .join(' | ');
   const remote = p.jobLocationType === 'TELECOMMUTE';
   const salary = p.baseSalary?.value ?? {};
-  const url = p.url || pageUrl;
+  const url = httpUrl(p.url, pageUrl);
   return {
     source,
     externalId: p.identifier?.value ? String(p.identifier.value) : id(`${url}|${p.title}`),
     url,
-    applyUrl: p.directApply ? url : p.url ?? url,
+    applyUrl: url,
     title: decodeEntities(String(p.title ?? 'Untitled role')),
     company: String(p.hiringOrganization?.name ?? new URL(pageUrl).hostname.replace(/^(www|careers|jobs)\./, '')),
     companyDomain: p.hiringOrganization?.sameAs ?? null,
@@ -143,7 +142,7 @@ export async function firecrawlExtract(url: string, apiKey: string): Promise<Raw
   const base = new URL(url);
   return (data.jobs ?? []).map(
     (j: any): RawJob => {
-      const jobUrl = j.url ? new URL(j.url, base).toString() : url;
+      const jobUrl = j.url ? httpUrl(j.url, url) : url;
       return {
         source: 'FIRECRAWL',
         externalId: id(`${jobUrl}|${j.title}`),
@@ -197,7 +196,7 @@ export async function crawlCareerPage(rawUrl: string, env: NodeJS.ProcessEnv = p
     if (jobs.length) return { method: 'ats-api', jobs, ats };
   }
 
-  const page = html ?? (await http(url.toString(), { headers: { accept: 'text/html' }, timeoutMs: 20_000 }).then((r) => (r.ok ? r.text() : '')).catch(() => ''));
+  const page = html ?? (await safeGetText(url.toString()).catch(() => ''));
   // Many careers sites embed an ATS iframe/link; follow it to the official API.
   const embedded = /(boards\.greenhouse\.io\/(?:embed\/job_board\?for=)?[\w-]+|jobs\.lever\.co\/[\w-]+|jobs\.ashbyhq\.com\/[\w-]+|apply\.workable\.com\/[\w-]+|[\w-]+\.recruitee\.com|[\w-]+\.jobs\.personio\.de)/i.exec(page)?.[0];
   if (embedded && !ats) {

@@ -42,13 +42,13 @@ export default function InsightsPage() {
   if (data.error)
     return (
       <>
-        <PageHeader title="Career insights" />
+        <PageHeader title="Insights" />
         <EmptyState
-          title="Add your profile first"
+          title="Insights need your resume"
           description={(data.error as Error).message}
           action={
             <Button asChild>
-              <Link href="/discover">Start AI Job Discovery</Link>
+              <Link href="/discover">Add my resume</Link>
             </Button>
           }
         />
@@ -61,10 +61,10 @@ export default function InsightsPage() {
   return (
     <>
       <PageHeader
-        title="Career insights"
+        title="Insights"
         description="What employers hiring for your profile ask for, where they hire, who sponsors visas, and what they pay when they say."
         actions={
-          <div className="w-72">
+          <div className="w-full sm:w-72">
             <CountryPicker value={countries ?? []} onChange={setCountries} placeholder="All countries" />
           </div>
         }
@@ -87,7 +87,7 @@ export default function InsightsPage() {
           <div className="mt-6 grid gap-4 lg:grid-cols-2">
             <Card>
               <CardHeader>
-                <CardTitle className="text-base">Most-requested skills in your matches</CardTitle>
+                <CardTitle>Most-requested skills in your matches</CardTitle>
                 <CardDescription>Share of relevant jobs asking for each skill.</CardDescription>
               </CardHeader>
               <CardContent className="space-y-2">
@@ -96,11 +96,11 @@ export default function InsightsPage() {
                     <div className="mb-1 flex justify-between text-sm">
                       <span className="flex items-center gap-2">
                         {s.skill}
-                        {s.youHaveIt ? <Badge variant="success">you have it</Badge> : <Badge variant="warning">gap</Badge>}
+                        {s.youHaveIt ? <Badge variant="success">on your profile</Badge> : <Badge variant="warning">gap</Badge>}
                       </span>
                       <span className="text-muted-foreground">{s.share}%</span>
                     </div>
-                    <Progress value={s.share} indicatorClassName={s.youHaveIt ? 'bg-success' : 'bg-warning'} />
+                    <Progress label={s.skill} value={s.share} indicatorClassName={s.youHaveIt ? 'bg-success' : 'bg-warning'} />
                   </div>
                 ))}
               </CardContent>
@@ -109,16 +109,16 @@ export default function InsightsPage() {
             <div className="space-y-4">
               <Card>
                 <CardHeader>
-                  <CardTitle className="text-base">Biggest skill gaps</CardTitle>
+                  <CardTitle>Biggest skill gaps</CardTitle>
                   <CardDescription>Learning these would open the most roles. Add them to your profile only once you genuinely have them.</CardDescription>
                 </CardHeader>
                 <CardContent className="flex flex-wrap gap-2">
-                  {d.topGaps.length ? d.topGaps.map((g) => <Badge key={g.skill} variant="warning">{g.skill} · {g.jobs} jobs</Badge>) : <p className="text-sm text-muted-foreground">No recurring gaps. Nice.</p>}
+                  {d.topGaps.length ? d.topGaps.map((g) => <Badge key={g.skill} variant="warning">{g.skill} · {g.jobs} jobs</Badge>) : <p className="text-sm text-muted-foreground">No recurring gaps.</p>}
                 </CardContent>
               </Card>
               <Card>
                 <CardHeader>
-                  <CardTitle className="text-base">Pay where postings publish it</CardTitle>
+                  <CardTitle>Pay where postings publish it</CardTitle>
                   <CardDescription>Middle of the advertised range for relevant roles (25th / median / 75th percentile).</CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-2 text-sm">
@@ -143,7 +143,7 @@ export default function InsightsPage() {
           <div className="mt-6 grid gap-4 lg:grid-cols-3">
             <Card>
               <CardHeader>
-                <CardTitle className="text-base">Where your matches are</CardTitle>
+                <CardTitle>Where your matches are</CardTitle>
               </CardHeader>
               <CardContent className="space-y-1.5 text-sm">
                 {d.countries.map((c) => (

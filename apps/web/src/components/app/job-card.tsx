@@ -1,16 +1,17 @@
 'use client';
 
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Bookmark, BookmarkCheck, CheckCircle2, Copy, ExternalLink, Sparkles, X } from 'lucide-react';
+import { Bookmark, Check, Minus, X } from 'lucide-react';
 import Link from 'next/link';
+import { toast } from 'sonner';
 import { visaLabel } from '@/components/app/country-picker';
 import { ScoreRing } from '@/components/app/shared';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { useApi } from '@/lib/api';
-import type { JobMatchRow } from '@/lib/types';
-import { formatSalary, relativeDays } from '@/lib/utils';
+import type { FeedResponse, JobMatchRow } from '@/lib/types';
+import { cn, formatSalary, MODE_LABEL, relativeDays, sourceName } from '@/lib/utils';
 
 const DAY = 86_400_000;
 
@@ -27,92 +28,115 @@ export function freshness(job: { postedAt: string | null; firstSeenAt?: string |
 
 const salaryText = (j: JobMatchRow['job']) => formatSalary(j.salaryMin, j.salaryMax, j.salaryCurrency);
 
-export function JobCard({ m, compact = false }: { m: JobMatchRow; compact?: boolean }) {
+type Flags = { saved?: boolean; dismissed?: boolean };
+const LISTS = ['feed', 'saved', 'discover-results'];
+
+/** Save and hide apply at once and roll back if the request fails. Hiding can be undone from the toast. */
+export function useJobFlags() {
   const api = useApi();
   const qc = useQueryClient();
-  const flag = useMutation({
-    mutationFn: (body: { saved?: boolean; dismissed?: boolean }) => api(`/jobs/${m.job.id}`, { method: 'PATCH', body: JSON.stringify(body) }),
-    onSuccess: () => ['feed', 'saved', 'discover-results', 'dashboard'].forEach((k) => qc.invalidateQueries({ queryKey: [k] })),
+  const send = (id: string, body: Flags) => api(`/jobs/${id}`, { method: 'PATCH', body: JSON.stringify(body) });
+  const refresh = () => [...LISTS, 'dashboard', 'job'].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
+  return useMutation({
+    mutationFn: ({ id, ...body }: Flags & { id: string }) => send(id, body),
+    onMutate: async ({ id, ...body }) => {
+      const before: Array<[readonly unknown[], FeedResponse | undefined]> = [];
+      for (const key of LISTS) {
+        await qc.cancelQueries({ queryKey: [key] });
+        for (const [k, data] of qc.getQueriesData<FeedResponse>({ queryKey: [key] })) {
+          if (!data?.items?.some((m) => m.job.id === id)) continue;
+          before.push([k, data]);
+          qc.setQueryData<FeedResponse>(k, {
+            ...data,
+            items: body.dismissed ? data.items.filter((m) => m.job.id !== id) : data.items.map((m) => (m.job.id === id ? { ...m, saved: body.saved ?? m.saved } : m)),
+          });
+        }
+      }
+      return { before };
+    },
+    onError: (e, _v, ctx) => {
+      ctx?.before.forEach(([k, d]) => qc.setQueryData(k, d));
+      toast.error((e as Error).message);
+    },
+    onSuccess: (_r, { id, dismissed }) => {
+      if (dismissed) toast('Hidden from your matches', { action: { label: 'Undo', onClick: () => void send(id, { dismissed: false }).then(refresh, (e: Error) => toast.error(e.message)) } });
+    },
+    onSettled: refresh,
   });
+}
+
+export function JobCard({ m, compact = false, index = 0 }: { m: JobMatchRow; compact?: boolean; index?: number }) {
+  const flag = useJobFlags();
   const visa = visaLabel(m.job.visaStatus, m.job.visaConfidence);
   const fresh = freshness(m.job);
+  const visaUnstated = m.recommendations?.some((x) => x.startsWith('You would need a visa here') && x.includes('does not mention'));
+  const mode = m.job.workMode === 'REMOTE' && m.job.remoteScope === 'GLOBAL' ? 'Remote, worldwide' : !m.job.remoteScope && !m.job.countries?.length && m.job.workMode === 'REMOTE' ? 'Remote, region not stated' : m.job.workMode ? MODE_LABEL[m.job.workMode] : null;
+  const also = m.job.alsoOnCount ? `on ${m.job.alsoOnCount} more ${m.job.alsoOnCount > 1 ? 'sites' : 'site'}` : null;
+  const facts = [fresh?.label, mode, salaryText(m.job), m.job.relocation && 'Relocation help', sourceName(m.job.source), also].filter(Boolean).join(' · ');
 
   return (
-    <Card className="transition-shadow hover:shadow-md">
-      <CardContent className="flex gap-4 p-4">
+    <Card
+      className="relative animate-rise transition-[border-color,box-shadow] duration-200 ease-out hover:border-primary/40 hover:shadow-lift"
+      style={{ animationDelay: `${Math.min(index, 8) * 35}ms` }}
+    >
+      <CardContent className="flex gap-4 p-4 sm:p-5">
         <ScoreRing score={m.score} size={56} />
         <div className="min-w-0 flex-1">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
-              <Link href={`/jobs/view?id=${m.job.id}`} className="font-semibold hover:underline">
+              {/* The stretched link makes the whole card clickable while the buttons stay separate. */}
+              <Link href={`/jobs/view?id=${m.job.id}`} className="font-display text-base font-semibold leading-snug after:absolute after:inset-0 after:rounded-lg focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-ring">
                 {m.job.title}
               </Link>
-              <p className="truncate text-sm text-muted-foreground">
-                {m.job.companyName} · {m.job.location || 'Location not stated'}
+              <p className="text-sm text-muted-foreground">
+                <span className="text-foreground">{m.job.companyName}</span> · {m.job.location || 'Location not stated'}
               </p>
             </div>
-            <div className="flex shrink-0 gap-1">
-              <Button size="icon" variant="ghost" title={m.saved ? 'Remove from saved' : 'Save job'} aria-label={m.saved ? 'Remove from saved' : 'Save job'} onClick={() => flag.mutate({ saved: !m.saved })}>
-                {m.saved ? <BookmarkCheck className="text-primary" /> : <Bookmark />}
+            <div className="relative z-10 -mr-2 -mt-1.5 flex shrink-0">
+              <Button
+                size="icon"
+                variant="ghost"
+                title={m.saved ? 'Remove from saved' : 'Save job'}
+                aria-label={m.saved ? `Remove ${m.job.title} from saved` : `Save ${m.job.title}`}
+                onClick={() => flag.mutate({ id: m.job.id, saved: !m.saved })}
+              >
+                <Bookmark className={cn('transition-transform duration-200', m.saved && 'scale-110 fill-primary text-primary')} />
               </Button>
               {!compact && (
-                <Button size="icon" variant="ghost" title="Not interested" aria-label="Not interested" onClick={() => flag.mutate({ dismissed: true })}>
+                <Button size="icon" variant="ghost" title="Not interested" aria-label={`Hide ${m.job.title}`} onClick={() => flag.mutate({ id: m.job.id, dismissed: true })}>
                   <X />
                 </Button>
               )}
-              {m.job.url.startsWith('http') && (
-                <Button size="icon" variant="ghost" asChild title="Open the original posting">
-                  <a href={m.job.url} target="_blank" rel="noopener noreferrer" aria-label="Open the original posting">
-                    <ExternalLink />
-                  </a>
-                </Button>
-              )}
             </div>
           </div>
 
-          {m.reasons && m.reasons.length > 0 && (
-            <ul className="mt-2 space-y-0.5 text-sm">
-              {m.reasons.map((r) => (
-                <li key={r} className="flex items-start gap-1.5">
-                  <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-success" />
+          <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-sm text-muted-foreground">
+            {visa && <Badge variant={visa.variant}>{visa.text}</Badge>}
+            <span>{facts}</span>
+          </div>
+
+          {((m.reasons?.length ?? 0) > 0 || (!compact && m.missingSkills.length > 0)) && (
+            <ul className="mt-3 space-y-1 text-sm">
+              {m.reasons?.slice(0, 3).map((r) => (
+                <li key={r} className="flex items-start gap-2">
+                  <Check className="mt-0.5 h-4 w-4 shrink-0 text-success" />
                   <span>{r}</span>
                 </li>
               ))}
+              {visaUnstated && (
+                <li className="flex items-start gap-2 text-muted-foreground">
+                  <Minus className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+                  <span>You’d need a visa, and the posting doesn’t mention sponsorship</span>
+                </li>
+              )}
+              {!compact && m.missingSkills.length > 0 && (
+                <li className="flex items-start gap-2 text-muted-foreground">
+                  <Minus className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+                  <span>Not on your profile: {m.missingSkills.slice(0, 4).join(', ')}</span>
+                </li>
+              )}
             </ul>
           )}
-
-          <div className="mt-2 flex flex-wrap gap-1.5">
-            {fresh && (
-              <Badge variant={fresh.fresh ? 'success' : 'outline'}>
-                {fresh.fresh && <Sparkles className="mr-1 h-3 w-3" />}
-                {fresh.label}
-              </Badge>
-            )}
-            {m.job.workMode && (
-              <Badge variant="secondary">{m.job.workMode === 'REMOTE' && m.job.remoteScope === 'GLOBAL' ? 'Remote · worldwide' : m.job.workMode.toLowerCase()}</Badge>
-            )}
-            {m.job.countries?.slice(0, 3).map((c) => (
-              <Badge key={c} variant="outline">
-                {c}
-              </Badge>
-            ))}
-            {visa && <Badge variant={visa.variant}>{visa.text}</Badge>}
-            {m.job.relocation && <Badge variant="success">Relocation</Badge>}
-            {salaryText(m.job) && <Badge variant="secondary">{salaryText(m.job)}</Badge>}
-            {!compact && m.atsScore != null && <Badge variant="secondary">ATS {m.atsScore}%</Badge>}
-            {!!m.job.alsoOnCount && (
-              <Badge variant="outline" title="The same role was found on other sites and merged into one listing">
-                <Copy className="mr-1 h-3 w-3" /> Also on {m.job.alsoOnCount} other site{m.job.alsoOnCount > 1 ? 's' : ''}
-              </Badge>
-            )}
-            <Badge variant="outline">{m.job.source}</Badge>
-            {!compact &&
-              m.missingSkills.slice(0, 3).map((s) => (
-                <Badge key={s} variant="warning">
-                  Missing: {s}
-                </Badge>
-              ))}
-          </div>
         </div>
       </CardContent>
     </Card>

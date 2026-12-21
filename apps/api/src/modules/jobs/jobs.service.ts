@@ -1,9 +1,10 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { Prisma, type Job } from '@prisma/client';
+import { BadRequestException, Injectable, Logger, NotFoundException, OnApplicationBootstrap } from '@nestjs/common';
+import { Prisma, type Job, type JobMatch } from '@prisma/client';
 import {
   analyzeJdHeuristic,
   computeCareerInsights,
   computeMatch,
+  type ExplainContext,
   explainMatch,
   countryName,
   JdAnalysis,
@@ -29,12 +30,15 @@ import {
   type SponsorRegisters,
 } from '@copilot/connectors';
 import { createHash } from 'crypto';
+import { readFile } from 'fs/promises';
+import { dirname, join } from 'path';
 import { CacheService } from '../../core/cache.service';
 import { PrismaService } from '../../core/prisma.service';
 import { AiService } from '../ai/ai.service';
 import { prompts } from '@copilot/shared';
 import { MatchingService } from '../matching/matching.service';
 import { NotificationsService } from '../notifications/notifications.module';
+import { cleanDeep } from '../../common/text';
 import { QueueService } from '../queue/queue.module';
 
 export interface FeedFilters {
@@ -59,6 +63,17 @@ export interface FeedFilters {
   newWithinDays?: number;
 }
 
+const ATS_SOURCES = ['GREENHOUSE', 'LEVER', 'ASHBY', 'WORKABLE', 'SMARTRECRUITERS', 'RECRUITEE', 'PERSONIO'];
+
+/** Columns a job card needs. Descriptions stay out of list queries. */
+const CARD = {
+  id: true, title: true, companyName: true, location: true, workMode: true, source: true, url: true, salaryMin: true, salaryMax: true,
+  salaryCurrency: true, visaSponsorship: true, visaStatus: true, visaConfidence: true, relocation: true, countries: true, remoteScope: true, postedAt: true,
+  firstSeenAt: true, alsoOn: true, minYears: true, requiredSkills: true, isActive: true,
+} satisfies Prisma.JobSelect;
+
+const derived = (j: { title: string; visaStatus: string; countries: string[]; remoteScope: string | null; workMode: string | null; requiredSkills: string[]; preferredSkills: string[]; minYears?: number | null }) =>
+  JSON.stringify([j.title, j.visaStatus, j.countries, j.remoteScope ?? null, j.workMode ?? null, j.requiredSkills, j.preferredSkills, j.minYears ?? null]);
 const descriptionHash = (text: string) => createHash('sha256').update(text.toLowerCase().replace(/\s+/g, ' ').trim()).digest('hex');
 
 /** Regions whose remote roles are open to someone in any of `countries`. */
@@ -69,9 +84,10 @@ export function regionsCovering(countries: string[]): string[] {
 }
 
 @Injectable()
-export class JobsService {
+export class JobsService implements OnApplicationBootstrap {
   private readonly logger = new Logger(JobsService.name);
   private registers: { value: SponsorRegisters; at: number } | null = null;
+  private loadingRegisters: Promise<SponsorRegisters | null> | null = null;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -84,15 +100,29 @@ export class JobsService {
 
   /** Official UK/NL sponsor registers, refreshed at most daily per process. */
   private async sponsorRegisters(): Promise<SponsorRegisters | null> {
+    if (process.env.JOB_SOURCES_MODE === 'mock') return null;
     if (this.registers && Date.now() - this.registers.at < 86_400_000) return this.registers.value;
-    try {
-      const value = await loadSponsorRegisters((m) => this.logger.warn(m));
-      this.registers = { value, at: Date.now() };
-      return value;
-    } catch (e) {
-      this.logger.warn(`Sponsor registers unavailable: ${(e as Error).message}`);
-      return this.registers?.value ?? null;
-    }
+    this.loadingRegisters ??= loadSponsorRegisters((m) => this.logger.warn(m))
+      .then((value) => {
+        this.registers = { value, at: Date.now() };
+        return value;
+      })
+      .catch((e: Error) => {
+        this.logger.warn(`Sponsor registers unavailable: ${e.message}`);
+        return this.registers?.value ?? null;
+      })
+      .finally(() => (this.loadingRegisters = null));
+    return this.loadingRegisters;
+  }
+
+  /** For user requests: the registers are a large download, so use what is loaded and refresh in the background. */
+  private sponsorRegistersNow(): SponsorRegisters | null {
+    void this.sponsorRegisters();
+    return this.registers?.value ?? null;
+  }
+
+  onApplicationBootstrap() {
+    void this.sponsorRegisters();
   }
 
   /* ------------------------------------------------------------------ */
@@ -100,7 +130,7 @@ export class JobsService {
   /* ------------------------------------------------------------------ */
 
   private toData(j: EnrichedJob) {
-    return {
+    return cleanDeep({
       url: j.url,
       applyUrl: j.applyUrl ?? null,
       title: j.title.slice(0, 300),
@@ -136,65 +166,149 @@ export class JobsService {
       postedAt: j.postedAt ? new Date(j.postedAt) : null,
       isActive: true,
       fetchedAt: new Date(),
-    };
+    });
   }
 
-  /** Upserts enriched jobs; new ones are queued for analysis + matching. Returns created ids. */
-  async ingest(jobs: EnrichedJob[], opts: { queue?: boolean } = {}): Promise<{ created: string[]; updated: number; skipped: number }> {
+  /**
+   * Stores public jobs in batches. Known postings are refreshed, the same role from another site is
+   * merged into the existing listing, and new ones are inserted. Returns created ids.
+   */
+  async ingest(jobs: EnrichedJob[]): Promise<{ created: string[]; updated: number; skipped: number }> {
     const created: string[] = [];
     let updated = 0;
-    let skipped = 0;
-    for (const j of dedupe(jobs)) {
-      if (!j.title || !j.url || j.description.length < 80) {
-        skipped++;
-        continue;
+    const usable = dedupe(jobs).filter((j) => j.title && /^https?:/i.test(j.url) && j.description.length >= 80);
+    let skipped = jobs.length - usable.length;
+    for (let i = 0; i < usable.length; i += 500) {
+      const chunk = usable.slice(i, i + 500);
+      const key = (j: { source: string; externalId: string }) => `${j.source}|${j.externalId}`;
+      const known = new Map(
+        (
+          await this.prisma.job.findMany({
+            where: { ownerId: null, externalId: { in: chunk.map((j) => j.externalId) } },
+            select: { id: true, source: true, externalId: true, descriptionHash: true, title: true, visaStatus: true, countries: true, remoteScope: true, workMode: true, requiredSkills: true, preferredSkills: true, minYears: true },
+          })
+        ).map((j) => [key(j), j]),
+      );
+      const now = new Date();
+      const unchanged: string[] = [];
+      const changed: Array<[string, EnrichedJob]> = [];
+      const fresh: EnrichedJob[] = [];
+      for (const j of chunk) {
+        const e = known.get(key(j));
+        if (!e) fresh.push(j);
+        // Compares what we derived as well as the text, so better parsing rules also reach stored jobs.
+        else if (e.descriptionHash === descriptionHash(j.description) && derived(e) === derived({ title: j.title, visaStatus: j.visa.status, countries: j.countries, remoteScope: j.remoteScope, workMode: j.workMode, requiredSkills: j.analysis.requiredSkills, preferredSkills: j.analysis.preferredSkills, minYears: j.analysis.minYearsExperience })) unchanged.push(e.id);
+        else changed.push([e.id, j]);
       }
-      const existing = await this.prisma.job.findUnique({ where: { source_externalId: { source: j.source, externalId: j.externalId } }, select: { id: true } });
-      if (existing) {
-        await this.prisma.job.update({ where: { id: existing.id }, data: { isActive: true, fetchedAt: new Date(), visaStatus: j.visa.status, visaConfidence: j.visa.confidence } });
-        updated++;
-        continue;
+      for (let k = 0; k < changed.length; k += 20) await Promise.all(changed.slice(k, k + 20).map(([id, j]) => this.prisma.job.update({ where: { id }, data: this.toData(j) })));
+      updated += changed.length;
+      if (unchanged.length) {
+        await this.prisma.job.updateMany({ where: { id: { in: unchanged } }, data: { isActive: true, fetchedAt: now } });
+        updated += unchanged.length;
       }
-      const dup = await this.prisma.job.findFirst({ where: { fingerprint: j.fingerprint, isActive: true }, select: { id: true, alsoOn: true, source: true } });
-      if (dup) {
-        // Same role from another site: keep one listing and remember where else it appears.
+
+      const dups = new Map(
+        (
+          await this.prisma.job.findMany({
+            where: { ownerId: null, isActive: true, fingerprint: { in: fresh.map((j) => j.fingerprint) } },
+            select: { id: true, fingerprint: true, alsoOn: true, source: true },
+          })
+        ).map((d) => [d.fingerprint, d]),
+      );
+      const insert: EnrichedJob[] = [];
+      for (const j of fresh) {
+        const dup = dups.get(j.fingerprint);
+        if (!dup) {
+          insert.push(j);
+          continue;
+        }
         const also = (dup.alsoOn as Array<{ source: string; url: string }> | null) ?? [];
         if (dup.source !== j.source && !also.some((a) => a.source === j.source)) {
           await this.prisma.job.update({ where: { id: dup.id }, data: { alsoOn: [...also, { source: j.source, url: j.url }] } });
         }
         skipped++;
+      }
+      if (insert.length) {
+        const rows = await this.prisma.job.createManyAndReturn({
+          data: insert.map((j) => ({ source: j.source, externalId: j.externalId, ...this.toData(j) })),
+          skipDuplicates: true,
+          select: { id: true },
+        });
+        created.push(...rows.map((r) => r.id));
+      }
+    }
+    if (created.length) await this.cache.del('jobs:countries', 'jobs:sources');
+    return { created, updated, skipped };
+  }
+
+  /**
+   * Stores jobs a user pasted or imported. They are visible only to that user: page content and pasted
+   * text are unverified, so they must never reach other people's recommendations.
+   */
+  private async ingestOwned(userId: string, jobs: EnrichedJob[]): Promise<string[]> {
+    const ids: string[] = [];
+    for (const j of jobs.slice(0, 200)) {
+      const listed = await this.prisma.job.findFirst({ where: { ownerId: null, isActive: true, source: j.source, externalId: j.externalId }, select: { id: true } });
+      if (listed) {
+        ids.push(listed.id);
         continue;
       }
-      const job = await this.prisma.job.create({ data: { source: j.source, externalId: j.externalId, ...this.toData(j) } });
-      created.push(job.id);
-      if (opts.queue !== false) await this.queue.analyzeJob(job.id);
+      const externalId = `${userId}:${j.externalId}`;
+      const data = { ...this.toData(j), ownerId: userId };
+      const row = await this.prisma.job.upsert({
+        where: { source_externalId: { source: j.source, externalId } },
+        update: data,
+        create: { source: j.source, externalId, ...data },
+        select: { id: true },
+      });
+      ids.push(row.id);
     }
-    return { created, updated, skipped };
+    return ids;
   }
 
   /** Global discovery run: every company board + every enabled feed. Scheduled by the worker. */
   async harvestAll() {
+    const startedAt = new Date();
+    await this.ensureCompanies();
     const companies = await this.prisma.company.findMany({ where: { atsType: { not: null }, atsBoardId: { not: null } } });
     const boards: CompanyBoard[] = companies.map((c) => ({ name: c.name, ats: c.atsType as CompanyBoard['ats'], slug: c.atsBoardId!, website: c.website }));
     const result = await harvest({ boards, registers: await this.sponsorRegisters(), log: (m) => this.logger.log(m) });
     const { created, updated } = await this.ingest(result.jobs);
 
-    // Close postings that disappeared from boards fetched successfully in this run.
-    const seen = new Set(result.jobs.map((j) => `${j.source}|${j.externalId}`));
-    const atsSources = ['GREENHOUSE', 'LEVER', 'ASHBY', 'WORKABLE', 'SMARTRECRUITERS', 'RECRUITEE', 'PERSONIO'];
-    const stale = await this.prisma.job.findMany({ where: { isActive: true, source: { in: atsSources }, fetchedAt: { lt: new Date(Date.now() - 2 * 86_400_000) } }, select: { id: true, source: true, externalId: true } });
-    const closeIds = stale.filter((s) => !seen.has(`${s.source}|${s.externalId}`)).map((s) => s.id);
-    if (closeIds.length) await this.prisma.job.updateMany({ where: { id: { in: closeIds } }, data: { isActive: false } });
+    // Company boards list every open role, so a role missing for two days is closed. Feeds only carry
+    // their newest postings, so those expire by age instead.
+    const day = 86_400_000;
+    const closed = await this.prisma.job.updateMany({
+      where: {
+        isActive: true,
+        ownerId: null,
+        OR: [
+          { source: { in: ATS_SOURCES }, fetchedAt: { lt: new Date(Date.now() - 2 * day) } },
+          { source: { notIn: ATS_SOURCES }, fetchedAt: { lt: new Date(Date.now() - 21 * day) } },
+        ],
+      },
+      data: { isActive: false },
+    });
 
-    await this.prisma.$transaction(
-      companies.map((c) =>
-        this.prisma.company.update({
-          where: { id: c.id },
-          data: { lastFetchedAt: new Date(), openJobs: result.jobs.filter((j) => j.company === c.name).length },
-        }),
-      ),
-    );
-    return { stats: result.stats, created: created.length, updated, closed: closeIds.length, total: result.jobs.length };
+    const perCompany = new Map<string, number>();
+    for (const j of result.jobs) perCompany.set(j.company, (perCompany.get(j.company) ?? 0) + 1);
+    for (let i = 0; i < companies.length; i += 200) {
+      await this.prisma.$transaction(
+        companies.slice(i, i + 200).map((c) => this.prisma.company.update({ where: { id: c.id }, data: { lastFetchedAt: new Date(), openJobs: perCompany.get(c.name) ?? 0 } })),
+      );
+    }
+    if (closed.count) await this.cache.del('jobs:countries', 'jobs:sources');
+    if (created.length) await this.queue.matchNewJobs(startedAt);
+    return { stats: result.stats, created: created.length, updated, closed: closed.count, total: result.jobs.length };
+  }
+
+  /** First run on an empty database: load the verified board list that ships with the connectors package. */
+  async ensureCompanies() {
+    if (process.env.JOB_SOURCES_MODE === 'mock' || (await this.prisma.company.count({ where: { atsType: { not: null } } }))) return;
+    const file = join(dirname(require.resolve('@copilot/connectors/package.json')), 'data', 'companies.json');
+    const { boards } = JSON.parse(await readFile(file, 'utf8')) as { boards: Array<CompanyBoard & { openJobs?: number }> };
+    const { synced } = await this.syncCompanies(boards);
+    this.logger.log(`Loaded ${synced} verified company boards`);
   }
 
   /** Upserts verified boards (from packages/connectors/data/companies.json or the discovery CLI). */
@@ -212,13 +326,15 @@ export class JobsService {
     return { synced: n };
   }
 
-  /** Per-user discovery: keyed aggregators queried with the user's roles and countries, then matching. */
+  /** Queries the keyed aggregators (only those the operator configured) with one user's roles and countries. */
   async searchForUser(userId: string) {
     const user = await this.prisma.user.findUnique({ where: { id: userId }, include: { profile: true, preferences: true } });
-    if (!user?.profile) return { created: 0, matched: 0 };
+    if (!user?.profile?.skills.length) return { created: 0 };
     const prefs = user.preferences;
     const keywords = (prefs?.titles.length ? prefs.titles : user.profile.primaryRoles).slice(0, 3);
     const keyed = FEED_CONNECTORS.filter((c) => c.requires?.length && c.enabled(process.env));
+    if (!keyed.length) return { created: 0 };
+    const startedAt = new Date();
     const registers = await this.sponsorRegisters();
     let created = 0;
     for (const c of keyed) {
@@ -229,28 +345,36 @@ export class JobsService {
         this.logger.warn(`${c.source} search failed for ${userId}: ${(e as Error).message}`);
       }
     }
-    const matched = await this.matchExistingForUser(userId);
+    if (created) await this.queue.matchNewJobs(startedAt);
     await this.prisma.savedSearch.updateMany({ where: { userId }, data: { lastRunAt: new Date() } });
-    return { created, matched };
+    return { created };
   }
 
-  /** Scores the user against recent active jobs that share at least one skill (GIN prefilter). */
-  async matchExistingForUser(userId: string): Promise<number> {
-    const profile = await this.prisma.candidateProfile.findUnique({ where: { userId } });
-    if (!profile?.skills.length) return 0;
-    const jobs = await this.prisma.job.findMany({
-      where: { isActive: true, requiredSkills: { hasSome: profile.skills }, OR: [{ postedAt: null }, { postedAt: { gte: new Date(Date.now() - 45 * 86_400_000) } }] },
-      orderBy: { postedAt: 'desc' },
-      take: 3000,
-      select: { id: true },
-    });
-    let n = 0;
-    for (const { id } of jobs) {
-      const r = await this.matching.matchJobForUser(userId, id, { minScore: 40 });
-      if (r) n++;
-    }
+  async rematch(userId: string) {
+    const stored = await this.matching.rematchUser(userId);
     await this.cache.del(`dash:${userId}`);
-    return n;
+    return { stored };
+  }
+
+  /** After a harvest: score new jobs for everyone, then send one summary per user instead of one alert per job. */
+  async matchNew(since: Date) {
+    const byUser = await this.matching.matchNewJobs(since);
+    for (const [userId, matches] of byUser) {
+      const prefs = await this.prisma.jobPreference.findUnique({ where: { userId } });
+      const good = matches.filter((m) => m.score >= (prefs?.minMatchScore ?? 60));
+      await this.cache.del(`dash:${userId}`);
+      if (!good.length) continue;
+      const best = await this.prisma.job.findUnique({ where: { id: good[0].jobId }, select: { title: true, companyName: true } });
+      await this.notifications.notify(
+        userId,
+        'NEW_MATCHES',
+        good.length === 1 ? '1 new job matches you' : `${good.length} new jobs match you`,
+        best ? `Best: ${best.title} at ${best.companyName} (${good[0].score}%)` : '',
+        { jobId: good[0].jobId, count: good.length, score: good[0].score },
+      );
+      if (prefs?.autoGenerateDocs) for (const m of good.slice(0, 3)) await this.queue.autoDocs(userId, m.jobId);
+    }
+    return { users: byUser.size };
   }
 
   /* ------------------------------------------------------------------ */
@@ -275,8 +399,19 @@ export class JobsService {
     return analyzeJdHeuristic(description, title);
   }
 
-  async ensureAnalysis(jobId: string): Promise<Job> {
-    const job = await this.prisma.job.findUniqueOrThrow({ where: { id: jobId } });
+  /** A job this user may see: public, or imported by them. Anything else is "not found". */
+  async visibleJob(userId: string, jobId: string): Promise<Job> {
+    const job = await this.prisma.job.findFirst({ where: { id: jobId, OR: [{ ownerId: null }, { ownerId: userId }] } });
+    if (!job) throw new NotFoundException('Job not found');
+    return job;
+  }
+
+  /**
+   * Jobs get the free rule-based analysis at ingest. The LLM pass runs only when a user asks for
+   * documents for a job, and its result is stored on the job so it is paid for once.
+   */
+  async ensureAnalysis(userId: string, jobId: string): Promise<Job> {
+    const job = await this.visibleJob(userId, jobId);
     const llmDone = (job.analysis as { _llm?: boolean } | null)?._llm;
     if (job.analysis && (llmDone || !this.ai.isConfigured())) return job;
     const analysis = await this.analyzeText(job.description, job.title, job.companyName);
@@ -294,25 +429,6 @@ export class JobsService {
     });
   }
 
-  /** Worker entry point: analyze, fan-out match, notify, queue auto-drafts. */
-  async processNewJob(jobId: string, forUserId?: string) {
-    const job = await this.ensureAnalysis(jobId);
-    const matches = forUserId
-      ? [{ userId: forUserId, score: (await this.matching.matchJobForUser(forUserId, jobId))?.score ?? 0 }]
-      : await this.matching.matchJobForAllUsers(jobId);
-
-    for (const m of matches) {
-      const prefs = await this.prisma.jobPreference.findUnique({ where: { userId: m.userId } });
-      if (m.score < (prefs?.minMatchScore ?? 60)) continue;
-      await this.cache.del(`dash:${m.userId}`);
-      if (prefs?.autoGenerateDocs) await this.queue.autoDocs(m.userId, jobId);
-      if (!forUserId) {
-        await this.notifications.notify(m.userId, 'NEW_MATCHES', `${m.score}% match: ${job.title}`, `${job.companyName} · ${job.location ?? job.workMode ?? ''}`, { jobId, score: m.score });
-        await this.prisma.jobMatch.update({ where: { userId_jobId: { userId: m.userId, jobId } }, data: { notifiedAt: new Date() } });
-      }
-    }
-  }
-
   /* ------------------------------------------------------------------ */
   /* User-facing                                                         */
   /* ------------------------------------------------------------------ */
@@ -325,11 +441,10 @@ export class JobsService {
       });
       raw = page.jobs.find((j) => j.url === input.url) ?? (page.jobs.length === 1 ? page.jobs[0] : undefined);
       if (!raw && page.jobs.length > 1) {
-        // A whole careers page: ingest everything, return the first.
-        const ingested = await this.ingest(page.jobs.map((j) => enrichJob(j, null)));
-        if (!ingested.created.length) throw new BadRequestException('No new jobs found on that careers page.');
-        await Promise.all(ingested.created.map((id) => this.queue.analyzeJob(id, { forUserId: userId })));
-        return { jobId: ingested.created[0], imported: ingested.created.length, match: null };
+        // A whole careers page: import everything for this user, return the first.
+        const ids = await this.ingestOwned(userId, page.jobs.map((j) => enrichJob(j, null)));
+        for (const id of ids) await this.matching.matchJobForUser(userId, id);
+        return { jobId: ids[0], imported: ids.length, match: null };
       }
       if (!raw) {
         throw new BadRequestException('This page needs sign-in or hides its job data. Paste the job description text instead.');
@@ -350,12 +465,8 @@ export class JobsService {
     if (input.title) raw.title = input.title;
     if (input.company) raw.company = input.company;
 
-    const enriched = enrichJob(raw, await this.sponsorRegisters());
-    const existing =
-      (await this.prisma.job.findUnique({ where: { source_externalId: { source: raw.source, externalId: raw.externalId } } })) ??
-      (await this.prisma.job.findFirst({ where: { fingerprint: enriched.fingerprint } }));
-    const jobId = existing?.id ?? (await this.prisma.job.create({ data: { source: raw.source, externalId: raw.externalId, ...this.toData(enriched) } })).id;
-    await this.ensureAnalysis(jobId);
+    const enriched = enrichJob(raw, this.sponsorRegistersNow());
+    const [jobId] = await this.ingestOwned(userId, [enriched]);
     const match = await this.matching.matchJobForUser(userId, jobId);
     return { jobId, imported: 1, match };
   }
@@ -364,17 +475,17 @@ export class JobsService {
     const analysis = await this.analyzeText(description, title, company, userId);
     const [embedding] = await this.ai.embed([`${title ?? ''}\n${description.slice(0, 8000)}`]);
     const match = await this.matching.matchAnalysis(userId, analysis, embedding);
-    const visa = enrichJob({ source: 'MANUAL', externalId: 'x', url: 'manual://x', title: title ?? '', company: company ?? '', location: null, description, postedAt: null }, await this.sponsorRegisters()).visa;
+    const visa = enrichJob({ source: 'MANUAL', externalId: 'x', url: 'manual://x', title: title ?? '', company: company ?? '', location: null, description, postedAt: null }, this.sponsorRegistersNow()).visa;
     return { analysis, match, visa };
   }
 
-  private feedWhere(userId: string, f: FeedFilters): Prisma.JobMatchWhereInput {
-    const jobWhere: Prisma.JobWhereInput = { isActive: true };
-    const and: Prisma.JobWhereInput[] = [];
+  private jobWhere(userId: string, f: FeedFilters): Prisma.JobWhereInput {
+    const and: Prisma.JobWhereInput[] = [{ OR: [{ ownerId: null }, { ownerId: userId }] }];
     if (f.countries?.length) {
       const or: Prisma.JobWhereInput[] = [{ countries: { hasSome: f.countries } }];
       if (f.includeRemote !== false) {
-        or.push({ remoteScope: 'GLOBAL' }, { AND: [{ remoteScope: 'REGION' }, { regions: { hasSome: regionsCovering(f.countries) } }] });
+        // Remote jobs that do not say where are shown too; the card says so.
+        or.push({ remoteScope: 'GLOBAL' }, { workMode: 'REMOTE', remoteScope: null, countries: { isEmpty: true } }, { AND: [{ remoteScope: 'REGION' }, { regions: { hasSome: regionsCovering(f.countries) } }] });
       }
       and.push({ OR: or });
     }
@@ -394,59 +505,81 @@ export class JobsService {
     if (f.salaryMin) and.push({ salaryCurrency: f.salaryCurrency ?? 'USD', OR: [{ salaryMax: { gte: f.salaryMin } }, { AND: [{ salaryMax: null }, { salaryMin: { gte: f.salaryMin } }] }] });
     else if (f.salaryListed) and.push({ OR: [{ salaryMin: { not: null } }, { salaryMax: { not: null } }] });
     if (f.q) and.push({ OR: [{ title: { contains: f.q, mode: 'insensitive' } }, { companyName: { contains: f.q, mode: 'insensitive' } }] });
-    if (and.length) jobWhere.AND = and;
-    return { userId, dismissed: false, score: { gte: f.minScore ?? 0 }, ...(f.saved ? { saved: true } : {}), job: jobWhere };
+    return { isActive: true, AND: and };
   }
 
   async feed(userId: string, f: FeedFilters) {
     const page = Math.max(1, f.page ?? 1);
     const pageSize = Math.min(50, f.pageSize ?? 20);
-    const where = this.feedWhere(userId, f);
-    const [items, total] = await this.prisma.$transaction([
-      this.prisma.jobMatch.findMany({
-        where,
-        orderBy: f.sort === 'recent' ? [{ job: { postedAt: 'desc' } }] : [{ score: 'desc' }, { createdAt: 'desc' }],
-        skip: (page - 1) * pageSize,
-        take: pageSize,
-        include: {
-          job: {
-            select: {
-              id: true, title: true, companyName: true, location: true, workMode: true, source: true, url: true, salaryMin: true, salaryMax: true,
-              salaryCurrency: true, visaSponsorship: true, visaStatus: true, visaConfidence: true, relocation: true, countries: true, remoteScope: true, postedAt: true,
-              firstSeenAt: true, alsoOn: true, minYears: true, requiredSkills: true,
-            },
-          },
-        },
-      }),
-      this.prisma.jobMatch.count({ where }),
+    const paging = { skip: (page - 1) * pageSize, take: pageSize };
+    const jobWhere = this.jobWhere(userId, f);
+    const [profile, prefs, matching] = await Promise.all([
+      this.prisma.candidateProfile.findUnique({ where: { userId }, select: { totalYearsExp: true, skills: true } }),
+      this.prisma.jobPreference.findUnique({ where: { userId }, select: { countries: true, authorizedCountries: true } }),
+      this.queue.rematchPending(userId),
     ]);
-    const prefs = await this.prisma.jobPreference.findUnique({ where: { userId }, select: { countries: true, authorizedCountries: true } });
-    const profile = await this.prisma.candidateProfile.findUnique({ where: { userId }, select: { totalYearsExp: true } });
+    const hasProfile = !!profile?.skills.length;
     const ctx = { targetCountries: prefs?.countries ?? [], authorizedCountries: prefs?.authorizedCountries ?? [], totalYearsExp: profile?.totalYearsExp ?? 0 };
+
+    const matchWhere: Prisma.JobMatchWhereInput = {
+      userId,
+      dismissed: false,
+      // Saved jobs stay listed after the posting closes, so people do not lose track of them.
+      ...(f.saved ? { saved: true, job: { ...jobWhere, isActive: undefined } } : { score: { gte: f.minScore ?? 0 }, job: jobWhere }),
+    };
+    if (hasProfile || f.saved) {
+      const [items, total] = await this.prisma.$transaction([
+        this.prisma.jobMatch.findMany({
+          where: matchWhere,
+          orderBy: f.sort === 'recent' ? [{ job: { postedAt: { sort: 'desc', nulls: 'last' } } }, { id: 'asc' }] : [{ score: 'desc' }, { createdAt: 'desc' }, { id: 'asc' }],
+          ...paging,
+          include: { job: { select: CARD } },
+        }),
+        this.prisma.jobMatch.count({ where: matchWhere }),
+      ]);
+      // A search that matches nothing ranked still looks through the whole index below.
+      if (total || f.saved || !f.q || f.minScore) {
+        return { items: items.map((m) => this.card(m, m.job, ctx)), total, page, pageSize, hasProfile, matching };
+      }
+    }
+
+    const where: Prisma.JobWhereInput = { ...jobWhere, NOT: { matches: { some: { userId, dismissed: true } } } };
+    const [jobs, total] = await this.prisma.$transaction([
+      this.prisma.job.findMany({ where, orderBy: [{ postedAt: { sort: 'desc', nulls: 'last' } }, { id: 'asc' }], ...paging, select: { ...CARD, matches: { where: { userId } } } }),
+      this.prisma.job.count({ where }),
+    ]);
+    return { items: jobs.map(({ matches, ...job }) => this.card(matches[0], job, ctx)), total, page, pageSize, hasProfile, matching };
+  }
+
+  /** One feed row. Jobs without a stored match (no resume yet, or a weak fit) have a null score. */
+  private card(m: JobMatch | undefined, j: Prisma.JobGetPayload<{ select: typeof CARD }>, ctx: ExplainContext) {
+    const { alsoOn, requiredSkills, ...job } = j;
+    const scored = !!m && Object.keys(m.breakdown as object).length > 0;
+    const result: MatchResult = {
+      score: m?.score ?? 0,
+      atsScore: m?.atsScore ?? 0,
+      breakdown: (m?.breakdown ?? {}) as MatchResult['breakdown'],
+      matchedSkills: m?.matchedSkills ?? [],
+      missingRequiredSkills: [],
+      missingPreferredSkills: [],
+      matchedKeywords: [],
+      missingKeywords: m?.missingKeywords ?? [],
+      recommendations: m?.recommendations ?? [],
+    };
     return {
-      items: items.map((m) => {
-        const { alsoOn, requiredSkills, ...job } = m.job;
-        const result = {
-          score: m.score,
-          atsScore: m.atsScore,
-          breakdown: m.breakdown as MatchResult['breakdown'],
-          matchedSkills: m.matchedSkills,
-          missingRequiredSkills: [],
-          missingPreferredSkills: [],
-          matchedKeywords: [],
-          missingKeywords: m.missingKeywords,
-          recommendations: m.recommendations,
-        };
-        return {
-          ...m,
-          reasons: explainMatch(result, { ...job, requiredSkills, workMode: job.workMode, remoteScope: job.remoteScope as 'GLOBAL' | 'REGION' | 'COUNTRY' | null, visaStatus: job.visaStatus as 'SPONSORS' }, ctx),
-          job: { ...job, alsoOnCount: Array.isArray(alsoOn) ? alsoOn.length : 0 },
-        };
-      }),
-      total,
-      page,
-      pageSize,
-      hasProfile: !!profile,
+      id: m?.id ?? job.id,
+      score: scored ? result.score : null,
+      atsScore: scored ? result.atsScore : null,
+      breakdown: result.breakdown,
+      matchedSkills: result.matchedSkills,
+      missingSkills: m?.missingSkills ?? [],
+      missingKeywords: result.missingKeywords,
+      recommendations: result.recommendations,
+      saved: m?.saved ?? false,
+      reasons: scored
+        ? explainMatch(result, { ...job, requiredSkills, remoteScope: job.remoteScope as 'GLOBAL' | 'REGION' | 'COUNTRY' | null, visaStatus: job.visaStatus as 'SPONSORS' }, ctx)
+        : [],
+      job: { ...job, alsoOnCount: Array.isArray(alsoOn) ? alsoOn.length : 0 },
     };
   }
 
@@ -455,9 +588,9 @@ export class JobsService {
     const prefs = await this.prisma.jobPreference.findUnique({ where: { userId } });
     const scope = countries ?? prefs?.countries ?? [];
     const candidate = await this.matching.candidateFeatures(userId);
-    const where: Prisma.JobWhereInput = { isActive: true, requiredSkills: { hasSome: candidate.skills } };
+    const where: Prisma.JobWhereInput = { isActive: true, ownerId: null, requiredSkills: { hasSome: candidate.skills } };
     if (scope.length) where.OR = [{ countries: { hasSome: scope } }, { remoteScope: 'GLOBAL' }, { AND: [{ remoteScope: 'REGION' }, { regions: { hasSome: regionsCovering(scope) } }] }];
-    const jobs = await this.prisma.job.findMany({ where, take: 5000, orderBy: { postedAt: 'desc' } });
+    const jobs = await this.prisma.job.findMany({ where, take: 5000, orderBy: { postedAt: { sort: 'desc', nulls: 'last' } }, omit: { description: true } });
     const rows = jobs.map((j) => ({
       title: j.title,
       company: j.companyName,
@@ -479,37 +612,47 @@ export class JobsService {
   }
 
   /** Country facets from live data plus the full ISO list for the selector. */
-  async countries() {
-    const rows = await this.prisma.$queryRaw<Array<{ code: string; count: bigint }>>`
-      SELECT c AS code, COUNT(*)::bigint AS count FROM "Job", unnest("countries") AS c
-      WHERE "isActive" = true GROUP BY c ORDER BY count DESC`;
-    return {
-      withJobs: rows.map((r) => ({ code: r.code, name: countryName(r.code), count: Number(r.count) })),
-      all: listCountries(),
-    };
+  countries() {
+    return this.cache.wrap('jobs:countries', 600, async () => {
+      const rows = await this.prisma.$queryRaw<Array<{ code: string; count: bigint }>>`
+        SELECT c AS code, COUNT(*)::bigint AS count FROM "Job", unnest("countries") AS c
+        WHERE "isActive" = true AND "ownerId" IS NULL GROUP BY c ORDER BY count DESC`;
+      return {
+        withJobs: rows.map((r) => ({ code: r.code, name: countryName(r.code), count: Number(r.count) })),
+        all: listCountries(),
+      };
+    });
   }
 
   async getForUser(userId: string, jobId: string) {
-    const job = await this.prisma.job.findUnique({ where: { id: jobId }, include: { company: { select: { name: true, website: true, atsType: true } } } });
+    const job = await this.prisma.job.findFirst({ where: { id: jobId, OR: [{ ownerId: null }, { ownerId: userId }] }, include: { company: { select: { name: true, website: true, atsType: true } } } });
     if (!job) throw new NotFoundException('Job not found');
-    const { embedding: _e, descriptionHash: _h, ...rest } = job;
-    const match = await this.prisma.jobMatch.findUnique({ where: { userId_jobId: { userId, jobId } } });
+    const { embedding: _e, descriptionHash: _h, ownerId, ...rest } = job;
+    let match = await this.prisma.jobMatch.findUnique({ where: { userId_jobId: { userId, jobId } } });
+    if (!match || !Object.keys(match.breakdown as object).length) {
+      const profile = await this.prisma.candidateProfile.findUnique({ where: { userId }, select: { skills: true } });
+      if (profile?.skills.length) {
+        await this.matching.matchJobForUser(userId, jobId);
+        match = await this.prisma.jobMatch.findUnique({ where: { userId_jobId: { userId, jobId } } });
+      }
+    }
+    const application = await this.prisma.application.findFirst({ where: { userId, jobId }, select: { id: true, status: true } });
     const documents = await this.prisma.generatedDocument.findMany({
       where: { userId, jobId },
       orderBy: { createdAt: 'desc' },
       select: { id: true, type: true, version: true, createdAt: true, atsScoreBefore: true, atsScoreAfter: true },
     });
-    return { job: rest, match, documents, insights: await this.insights(job) };
+    return { job: { ...rest, imported: !!ownerId }, match: match && Object.keys(match.breakdown as object).length ? match : match && { ...match, score: null, atsScore: null }, documents, application, insights: await this.insights(job) };
   }
 
   /** Recruiter / company insights computed from our own job index. */
   async insights(job: Pick<Job, 'companyName' | 'postedAt' | 'sponsorRegister' | 'ats'>) {
     const since30 = new Date(Date.now() - 30 * 86_400_000);
     const [open, recent, sponsoring, countries] = await Promise.all([
-      this.prisma.job.count({ where: { companyName: job.companyName, isActive: true } }),
-      this.prisma.job.count({ where: { companyName: job.companyName, isActive: true, postedAt: { gte: since30 } } }),
-      this.prisma.job.count({ where: { companyName: job.companyName, isActive: true, visaStatus: { in: ['SPONSORS', 'LIKELY'] } } }),
-      this.prisma.$queryRaw<Array<{ code: string }>>`SELECT DISTINCT unnest("countries") AS code FROM "Job" WHERE "companyName" = ${job.companyName} AND "isActive" = true LIMIT 20`,
+      this.prisma.job.count({ where: { companyName: job.companyName, ownerId: null, isActive: true } }),
+      this.prisma.job.count({ where: { companyName: job.companyName, ownerId: null, isActive: true, postedAt: { gte: since30 } } }),
+      this.prisma.job.count({ where: { companyName: job.companyName, ownerId: null, isActive: true, visaStatus: { in: ['SPONSORS', 'LIKELY'] } } }),
+      this.prisma.$queryRaw<Array<{ code: string }>>`SELECT DISTINCT unnest("countries") AS code FROM "Job" WHERE "companyName" = ${job.companyName} AND "ownerId" IS NULL AND "isActive" = true LIMIT 20`,
     ]);
     const ageDays = job.postedAt ? Math.floor((Date.now() - job.postedAt.getTime()) / 86_400_000) : null;
     return {
@@ -530,37 +673,59 @@ export class JobsService {
   }
 
   async setFlags(userId: string, jobId: string, flags: { saved?: boolean; dismissed?: boolean }) {
-    return this.prisma.jobMatch.update({ where: { userId_jobId: { userId, jobId } }, data: flags });
+    await this.visibleJob(userId, jobId);
+    const row = await this.prisma.jobMatch.upsert({
+      where: { userId_jobId: { userId, jobId } },
+      update: flags,
+      // Saved before a resume exists: an empty breakdown means "not scored yet".
+      create: { userId, jobId, score: 0, atsScore: 0, breakdown: {}, ...flags },
+    });
+    await this.cache.del(`dash:${userId}`);
+    return { saved: row.saved, dismissed: row.dismissed };
   }
 
-  async addCareerPage(url: string, name?: string) {
+  async addCareerPage(userId: string, url: string) {
     const detected = detectAtsFromUrl(url);
     if (!detected) {
       const page = await crawlCareerPage(url).catch(() => null);
       if (!page?.jobs.length) return { supported: false, message: 'No public job data found on that page. Paste individual job URLs instead.' };
-      const { created } = await this.ingest(page.jobs.map((j) => enrichJob(j, null)));
-      return { supported: true, method: page.method, jobsFound: page.jobs.length, created: created.length };
+      const ids = await this.ingestOwned(userId, page.jobs.map((j) => enrichJob(j, null)));
+      for (const id of ids) await this.matching.matchJobForUser(userId, id);
+      return { supported: true, method: page.method, jobsFound: page.jobs.length, created: ids.length };
     }
     const slug = `${detected.ats}-${detected.slug}`.toLowerCase();
+    // The board is shared with everyone, so its name comes from the board address, never from the user.
+    const name = detected.slug.replace(/[-_]+/g, ' ').replace(/\b[a-z]/g, (c) => c.toUpperCase());
+    const raw = await fetchCompanyBoard({ name, ats: detected.ats, slug: detected.slug }).catch(() => {
+      throw new BadRequestException('That job board does not exist or is not public.');
+    });
     const company = await this.prisma.company.upsert({
       where: { slug },
       update: {},
-      create: { slug, name: name ?? detected.slug, careersUrl: url, atsType: detected.ats, atsBoardId: detected.slug, origin: 'user' },
+      create: { slug, name, careersUrl: url, atsType: detected.ats, atsBoardId: detected.slug, origin: 'user' },
     });
-    const raw = await fetchCompanyBoard({ name: company.name, ats: detected.ats, slug: detected.slug });
-    const { created } = await this.ingest(raw.map((j) => enrichJob(j, null)));
+    const startedAt = new Date();
+    const { created } = await this.ingest(raw.map((j) => enrichJob({ ...j, company: company.name }, null)));
+    if (created.length) await this.queue.matchNewJobs(startedAt);
     return { supported: true, method: 'ats-api', companyId: company.id, jobsFound: raw.length, created: created.length };
   }
 
-  sourcesStatus() {
-    return {
-      feeds: feedStatus(process.env),
-      careerPages: {
-        jsonLd: true,
-        firecrawl: !!process.env.FIRECRAWL_API_KEY,
-        playwright: process.env.PLAYWRIGHT_ENABLED === 'true',
-      },
-      ats: ['greenhouse', 'lever', 'ashby', 'workable', 'smartrecruiters', 'recruitee', 'personio'],
-    };
+  /** Live source health: what is enabled and how many open jobs each source currently contributes. */
+  async sourcesStatus() {
+    const index = await this.cache.wrap('jobs:sources', 600, async () => {
+      const [bySource, companies, latest] = await Promise.all([
+        this.prisma.job.groupBy({ by: ['source'], where: { isActive: true, ownerId: null }, _count: true }),
+        this.prisma.job.groupBy({ by: ['companyName'], where: { isActive: true, ownerId: null } }),
+        this.prisma.job.aggregate({ where: { ownerId: null }, _max: { fetchedAt: true } }),
+      ]);
+      return {
+        generatedAt: latest._max.fetchedAt?.toISOString(),
+        totalJobs: bySource.reduce((n, s) => n + s._count, 0),
+        companies: companies.length,
+        sources: bySource.map((s) => ({ source: s.source, ok: true, jobs: s._count })),
+      };
+    });
+    return { ...index, feeds: feedStatus(process.env) };
   }
+
 }

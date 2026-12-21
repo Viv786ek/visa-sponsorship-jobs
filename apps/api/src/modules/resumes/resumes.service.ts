@@ -1,5 +1,6 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, HttpException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { UnrecoverableError } from 'bullmq';
 import { extractKnownSkills, normalizeSkills, ParsedResume, ParsedResumeSchema, parseResumeText } from '@copilot/shared';
 import { CacheService } from '../../core/cache.service';
 import { PrismaService } from '../../core/prisma.service';
@@ -9,6 +10,7 @@ import { prompts } from '@copilot/shared';
 import { NotificationsService } from '../notifications/notifications.module';
 import { QueueService } from '../queue/queue.module';
 import { computeYearsOfExperience, scoreResumeHealth } from './resume-health';
+import { cleanText } from '../../common/text';
 import { extractText, MAX_RESUME_BYTES, sniffType } from './text-extractor';
 
 const MIME = {
@@ -33,7 +35,11 @@ export class ResumesService {
     if (!file) throw new BadRequestException('No file uploaded');
     if (file.size > MAX_RESUME_BYTES) throw new BadRequestException('Resume must be 5 MB or smaller');
     const kind = sniffType(file.buffer);
-    if (!kind) throw new BadRequestException('Only PDF and DOCX resumes are supported');
+    if (!kind) {
+      // Plain-text resumes take the pasted-text path. NUL bytes mean it is some other binary format.
+      if (/\.txt$/i.test(file.originalname) && !file.buffer.includes(0)) return this.uploadText(userId, file.buffer.toString('utf8'), 'paste');
+      throw new BadRequestException('Only PDF, DOCX and TXT resumes are supported');
+    }
 
     const storageKey = this.storage.buildKey(userId, 'resumes', file.originalname);
     await this.storage.put(storageKey, file.buffer, MIME[kind]);
@@ -65,7 +71,7 @@ export class ResumesService {
     try {
       const buf = await this.storage.getBuffer(resume.storageKey);
       // Pasted profiles are stored as UTF-8 text; files go through PDF/DOCX extraction.
-      const rawText = resume.mimeType === 'text/plain' ? buf.toString('utf8') : await extractText(buf);
+      const rawText = cleanText(resume.mimeType === 'text/plain' ? buf.toString('utf8') : await extractText(buf));
       const data = await this.parse(rawText, resume.userId);
 
       // Union of LLM skills and deterministic matches that literally appear in the text.
@@ -122,12 +128,16 @@ export class ResumesService {
         `We found ${skills.length} skills and ${years} years of experience. Resume health: ${health.score}/100.`,
         { resumeId },
       );
-      // Kick off job discovery for the freshly built profile.
+      // Score the index against the new profile now; keyed aggregators (if any) add more afterwards.
+      await this.queue.rematchUser(resume.userId);
       await this.queue.searchForUser(resume.userId);
     } catch (err) {
       const message = (err as Error).message;
+      const shown = err instanceof HttpException && err.getStatus() < 500 ? message : 'Something went wrong on our side. Try again in a moment.';
       this.logger.error(`Resume ${resumeId} failed: ${message}`);
-      await this.prisma.resume.update({ where: { id: resumeId }, data: { status: 'FAILED', errorMessage: message.slice(0, 500) } });
+      await this.prisma.resume.update({ where: { id: resumeId }, data: { status: 'FAILED', errorMessage: shown.slice(0, 500) } });
+      // Unreadable files fail the same way every time; only infrastructure errors are worth retrying.
+      if (err instanceof HttpException && err.getStatus() < 500) throw new UnrecoverableError(message);
       throw err;
     }
   }
@@ -157,12 +167,16 @@ export class ResumesService {
       .join('\n');
   }
 
-  list(userId: string) {
-    return this.prisma.resume.findMany({
-      where: { userId },
-      orderBy: { createdAt: 'desc' },
-      select: { id: true, fileName: true, status: true, healthScore: true, createdAt: true, errorMessage: true },
-    });
+  async list(userId: string) {
+    const [rows, profile] = await Promise.all([
+      this.prisma.resume.findMany({
+        where: { userId },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, fileName: true, status: true, healthScore: true, createdAt: true, errorMessage: true },
+      }),
+      this.prisma.candidateProfile.findUnique({ where: { userId }, select: { activeResumeId: true } }),
+    ]);
+    return rows.map((r) => ({ ...r, active: r.id === profile?.activeResumeId }));
   }
 
   async get(userId: string, id: string) {
@@ -183,12 +197,14 @@ export class ResumesService {
   async setActive(userId: string, id: string) {
     const r = await this.get(userId, id);
     if (r.status !== 'PARSED') throw new BadRequestException('Only parsed resumes can be made active');
+    await this.prisma.resume.update({ where: { id }, data: { status: 'PARSING' } });
     await this.queue.parseResume(id); // re-derive the profile from this resume
     return { ok: true };
   }
 
   async reparse(userId: string, id: string) {
     await this.get(userId, id);
+    await this.prisma.resume.update({ where: { id }, data: { status: 'PARSING' } });
     await this.queue.parseResume(id);
     return { ok: true };
   }
@@ -200,7 +216,7 @@ export class ResumesService {
 
   async remove(userId: string, id: string) {
     const r = await this.get(userId, id);
-    await this.storage.delete(r.storageKey).catch(() => undefined);
+    await this.storage.delete(r.storageKey);
     await this.prisma.resume.delete({ where: { id } });
     await this.prisma.candidateProfile.updateMany({ where: { userId, activeResumeId: id }, data: { activeResumeId: null } });
   }

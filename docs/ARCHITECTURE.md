@@ -21,7 +21,7 @@ flowchart LR
   subgraph CLIENT["01 · Candidate experience"]
     direction TB
     PERSON["Candidate<br/>browser"]
-    WEB["Next.js 14 · React 18<br/>App Router · Tailwind · UI components"]
+    WEB["Next.js 15 · React 19<br/>App Router · Tailwind · UI components"]
     AUTH["Auth.js v5<br/>session · optional Google/GitHub OAuth"]
     LOCAL["Local edition<br/>browser backend · localStorage<br/>harvested job index"]
     PERSON --> WEB
@@ -45,7 +45,7 @@ flowchart LR
     direction TB
     DB[("PostgreSQL · Prisma<br/>users · resumes · jobs · matches · applications")]
     REDIS[("Redis<br/>BullMQ · AI response cache · quotas")]
-    OBJECTS[("S3-compatible storage<br/>MinIO locally · S3 / R2 in deployment")]
+    OBJECTS[("S3-compatible storage<br/>Versity Gateway locally · S3 / R2 in deployment")]
   end
 
   subgraph INTEL["04 · AI and matching"]
@@ -108,11 +108,11 @@ flowchart LR
 | Area | Technologies in this repository | What they do |
 |---|---|---|
 | Workspace | Node.js 20+, TypeScript 5.6, npm workspaces, Turborepo | Builds and coordinates `apps/*` and `packages/*` |
-| Web | Next.js 14, React 18, Auth.js v5, Tailwind CSS 3, Radix UI, TanStack Query, Recharts | App screens, auth session, API client, client-side data and charts |
+| Web | Next.js 15, React 19, Auth.js v5, Tailwind CSS 3, Radix UI, TanStack Query, Recharts | App screens, auth session, API client, client-side data and charts |
 | API | NestJS 10, Express, JWT, Zod, Swagger, Helmet, throttling, Pino | REST endpoints, authentication/authorization, validation, API docs, logging |
 | Worker | NestJS worker entry point, BullMQ 5, Redis 7 | Asynchronous resume processing, job discovery/analysis, document drafts, reminders |
-| Database | PostgreSQL 16 locally / PostgreSQL-compatible Neon, Prisma 5 | Relational application data, migrations, typed database access |
-| File storage | S3 API, MinIO locally; AWS S3 or Cloudflare R2-compatible deployments | Private resume uploads and generated DOCX files |
+| Database | PostgreSQL 16 (locally and on Render), Prisma 5 | Relational application data, migrations, typed database access |
+| File storage | S3 API, Versity Gateway locally; AWS S3 or Cloudflare R2-compatible deployments | Private resume uploads and generated DOCX files |
 | AI providers | OpenAI, Anthropic, Google Gemini, OpenAI-compatible endpoints such as Ollama/LM Studio | Optional structured extraction, analysis, writing, and (where supported) embeddings |
 | Shared domain | `@copilot/shared`, TypeScript, Zod | Reused schemas, skill normalization, deterministic parsing/scoring, prompts, templates, guardrails |
 | Job ingestion | `@copilot/connectors` | ATS/job-feed adapters, company data, enrichment, harvesting/discovery CLIs |
@@ -277,7 +277,7 @@ The worker consumes four BullMQ queue groups: `resume`, `jobs`, `pipeline`, and 
 - **Pipeline:** analyze jobs, calculate/store matches, and create optional document/application drafts.
 - **Notifications:** process due follow-ups and issue in-app notifications; n8n can handle configured outbound email/workflow delivery.
 
-The n8n JSON files are definitions to import and configure, not a replacement for the API worker. Local service definitions and their ports are in [docker-compose.yml](../infra/docker-compose.yml): PostgreSQL `5432`, Redis `6379`, MinIO `9000`/console `9001`, and n8n `5678`.
+The n8n JSON files are definitions to import and configure, not a replacement for the API worker. Local service definitions and their ports are in [docker-compose.yml](../infra/docker-compose.yml): PostgreSQL `5432`, Redis `6379`, Versity Gateway `9000`/console `9001`, and n8n `5678`.
 
 ## 9. Security and data boundaries
 

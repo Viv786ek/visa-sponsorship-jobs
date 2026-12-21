@@ -3,6 +3,7 @@ export * from './http';
 export * from './ats';
 export * from './feeds';
 export * from './careers';
+export * from './safe-fetch';
 export * from './sponsors';
 export * from './enrich';
 export * from './discover';

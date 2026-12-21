@@ -34,7 +34,7 @@ export function explainMatch(m: MatchResult, j: Pick<InsightJob, 'countries' | '
   if (req && reqMatched.length) reasons.push([reqMatched.length / req >= 0.5 ? 95 : m.breakdown.requiredSkills, `You have ${reqMatched.length} of ${req} must-have skills (${reqMatched.slice(0, 3).join(', ')}).`]);
   else if (m.matchedSkills.length) reasons.push([80, `Uses your skills: ${m.matchedSkills.slice(0, 3).join(', ')}.`]);
   if (m.breakdown.title >= 70) reasons.push([m.breakdown.title, 'Title lines up with the roles you target.']);
-  if (j.minYears != null && ctx.totalYearsExp >= j.minYears) reasons.push([70, `Asks for ${j.minYears}+ years; you have ${Math.floor(ctx.totalYearsExp)}.`]);
+  if (j.minYears != null && ctx.totalYearsExp >= j.minYears && j.minYears > 0) reasons.push([70, `Asks for ${j.minYears}+ years; you have ${Math.floor(ctx.totalYearsExp)}.`]);
   const inTarget = j.countries.filter((c) => ctx.targetCountries.includes(c));
   if (j.workMode === 'REMOTE' && j.remoteScope === 'GLOBAL') reasons.push([75, 'Fully remote, open worldwide.']);
   else if (inTarget.length) reasons.push([72, `In ${inTarget.map(countryName).join(', ')}, one of your target countries.`]);

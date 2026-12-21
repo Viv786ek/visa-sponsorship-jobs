@@ -4,14 +4,17 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { KeyRound, Loader2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
+import { AccountSection } from '@/components/app/account-section';
 import { CountryPicker } from '@/components/app/country-picker';
-import { PageHeader } from '@/components/app/shared';
+import { ErrorState, PageHeader } from '@/components/app/shared';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input, Label, NativeSelect, Textarea } from '@/components/ui/input';
+import { Skeleton } from '@/components/ui/progress';
 import { useApi, useToken } from '@/lib/api';
 import { getAiKey, getAiModel, setAiKey, testAiKey } from '@/lib/local/ai';
 import { LOCAL_MODE } from '@/lib/session';
+import { MODE_LABEL } from '@/lib/utils';
 
 interface Preferences {
   titles: string[];
@@ -37,7 +40,7 @@ export default function SettingsPage() {
   const api = useApi();
   const { ready } = useToken();
   const qc = useQueryClient();
-  const { data } = useQuery({ queryKey: ['profile'], queryFn: () => api<ProfileResponse>('/profile'), enabled: ready });
+  const { data, error, refetch } = useQuery({ queryKey: ['profile'], queryFn: () => api<ProfileResponse>('/profile'), enabled: ready });
   const [prefs, setPrefs] = useState<Preferences | null>(null);
 
   useEffect(() => {
@@ -61,7 +64,7 @@ export default function SettingsPage() {
   const invalidate = () => ['profile', 'feed', 'dashboard', 'job'].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
   const savePrefs = useMutation({
     mutationFn: (body: Preferences) => api('/profile/preferences', { method: 'PATCH', body: JSON.stringify(body) }),
-    onSuccess: () => (invalidate(), toast.success('Preferences saved. Match scores updated.')),
+    onSuccess: () => (invalidate(), toast.success(LOCAL_MODE ? 'Saved. Your scores are updated.' : 'Saved. Your scores are being updated.')),
     onError: (e) => toast.error((e as Error).message),
   });
   const saveProfile = useMutation({
@@ -70,19 +73,36 @@ export default function SettingsPage() {
     onError: (e) => toast.error((e as Error).message),
   });
 
-  if (!data || !prefs) return null;
-  const prof = data.profile;
+  const header = <PageHeader title="Settings" description="Where you can work, what you want, and your account." />;
+  if (error && !data)
+    return (
+      <>
+        {header}
+        <ErrorState error={error} onRetry={() => refetch()} />
+      </>
+    );
+  if (!data || !prefs)
+    return (
+      <>
+        {header}
+        <div className="grid gap-6 lg:grid-cols-2" aria-busy="true">
+          <Skeleton className="h-96" />
+          <Skeleton className="h-96" />
+        </div>
+      </>
+    );
+  const prof = data.profile?.skills.length ? data.profile : null;
   const set = (patch: Partial<Preferences>) => setPrefs({ ...prefs, ...patch });
   const toggleMode = (m: string) => set({ workModes: prefs.workModes.includes(m) ? prefs.workModes.filter((x) => x !== m) : [...prefs.workModes, m] });
 
   return (
     <>
-      <PageHeader title="Settings" description="Tell the copilot where you can work and what you are looking for." />
+      {header}
       <div className="grid gap-6 lg:grid-cols-2">
         <Card>
           <CardHeader>
-            <CardTitle>Search & work authorization</CardTitle>
-            <CardDescription>Drives the job filters, match scores and visa warnings.</CardDescription>
+            <CardTitle>Your search</CardTitle>
+            <CardDescription>Changes your scores and visa labels on every job.</CardDescription>
           </CardHeader>
           <CardContent>
             <form
@@ -93,36 +113,36 @@ export default function SettingsPage() {
               }}
             >
               <div className="space-y-1">
-                <Label htmlFor="titles">Target roles (comma separated, max 5)</Label>
+                <Label htmlFor="titles">Roles you want, separated by commas (up to 5)</Label>
                 <Input id="titles" defaultValue={prefs.titles.join(', ')} onBlur={(e) => set({ titles: list(e.target.value).slice(0, 5) })} placeholder="Full Stack Developer, Backend Engineer" />
               </div>
               <div className="space-y-1">
-                <Label>Countries I want to work in</Label>
+                <Label>Countries you want to work in</Label>
                 <CountryPicker value={prefs.countries} onChange={(countries) => set({ countries })} placeholder="Any country" />
               </div>
               <div className="space-y-1">
-                <Label>Countries where I can already work (citizenship, PR or a current visa)</Label>
+                <Label>Countries where you can already work</Label>
                 <CountryPicker value={prefs.authorizedCountries} onChange={(authorizedCountries) => set({ authorizedCountries })} placeholder="Select countries" showCounts={false} />
-                <p className="text-xs text-muted-foreground">Jobs elsewhere are scored on whether the employer sponsors visas.</p>
+                <p className="text-xs text-muted-foreground">Citizenship, permanent residence or a current visa. Elsewhere, the score depends on whether the employer sponsors.</p>
               </div>
               <div className="space-y-1">
                 <Label>Work modes</Label>
                 <div className="flex flex-wrap gap-2">
-                  {['REMOTE', 'HYBRID', 'ONSITE'].map((m) => (
-                    <Button key={m} type="button" size="sm" variant={prefs.workModes.includes(m) ? 'default' : 'outline'} onClick={() => toggleMode(m)}>
-                      {m === 'ONSITE' ? 'On-site' : m.charAt(0) + m.slice(1).toLowerCase()}
+                  {Object.entries(MODE_LABEL).map(([m, label]) => (
+                    <Button key={m} type="button" size="sm" aria-pressed={prefs.workModes.includes(m)} variant={prefs.workModes.includes(m) ? 'default' : 'outline'} onClick={() => toggleMode(m)}>
+                      {label}
                     </Button>
                   ))}
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-1">
-                  <Label htmlFor="minMatchScore">Strong match threshold</Label>
+                  <Label htmlFor="minMatchScore">Tell me about scores from</Label>
                   <Input id="minMatchScore" type="number" min={0} max={100} value={prefs.minMatchScore} onChange={(e) => set({ minMatchScore: Number(e.target.value) })} />
                 </div>
                 {!LOCAL_MODE && (
                   <div className="space-y-1">
-                    <Label htmlFor="digestFrequency">Email digest</Label>
+                    <Label htmlFor="digestFrequency">Match emails</Label>
                     <NativeSelect id="digestFrequency" value={prefs.digestFrequency} onChange={(e) => set({ digestFrequency: e.target.value as Preferences['digestFrequency'] })}>
                       <option value="DAILY">Daily</option>
                       <option value="WEEKLY">Weekly</option>
@@ -132,17 +152,17 @@ export default function SettingsPage() {
                 )}
               </div>
               <label className="flex items-center gap-2 text-sm">
-                <input type="checkbox" className="h-4 w-4" checked={prefs.openToRelocation} onChange={(e) => set({ openToRelocation: e.target.checked })} />
+                <input type="checkbox" className="h-4 w-4 accent-primary" checked={prefs.openToRelocation} onChange={(e) => set({ openToRelocation: e.target.checked })} />
                 Open to relocating
               </label>
               <label className="flex items-center gap-2 text-sm">
-                <input type="checkbox" className="h-4 w-4" checked={prefs.remoteOnly} onChange={(e) => set({ remoteOnly: e.target.checked })} />
+                <input type="checkbox" className="h-4 w-4 accent-primary" checked={prefs.remoteOnly} onChange={(e) => set({ remoteOnly: e.target.checked })} />
                 Remote roles only
               </label>
               {!LOCAL_MODE && (
                 <label className="flex items-center gap-2 text-sm">
-                  <input type="checkbox" className="h-4 w-4" checked={prefs.autoGenerateDocs} onChange={(e) => set({ autoGenerateDocs: e.target.checked })} />
-                  Auto-draft tailored resume + cover letter for strong matches
+                  <input type="checkbox" className="h-4 w-4 accent-primary" checked={prefs.autoGenerateDocs} onChange={(e) => set({ autoGenerateDocs: e.target.checked })} />
+                  Draft a resume and cover letter for my best new matches
                 </label>
               )}
               <Button type="submit" disabled={savePrefs.isPending}>
@@ -155,11 +175,11 @@ export default function SettingsPage() {
         <div className="space-y-6">
           <Card>
             <CardHeader>
-              <CardTitle>Candidate profile</CardTitle>
+              <CardTitle>Your profile</CardTitle>
               <CardDescription>
                 {prof
-                  ? `Built from your resume (${prof.totalYearsExp} yrs experience). Only list skills you genuinely have: tailored resumes never go beyond this list.`
-                  : 'Upload a resume to build your profile.'}
+                  ? `Read from your resume: ${prof.totalYearsExp} years of experience. List only skills you really have, because tailored resumes draw on them.`
+                  : 'Add a resume to fill this in.'}
               </CardDescription>
             </CardHeader>
             {prof && (
@@ -201,6 +221,7 @@ export default function SettingsPage() {
             )}
           </Card>
           {LOCAL_MODE && <AiKeyCard />}
+          <AccountSection />
         </div>
       </div>
     </>
@@ -236,7 +257,7 @@ function AiKeyCard() {
     <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
-          <KeyRound className="h-4 w-4" /> AI writing (optional, free)
+          <KeyRound className="h-4 w-4" /> AI writing (optional)
         </CardTitle>
         <CardDescription>
           Add a free Google Gemini API key from{' '}
@@ -259,8 +280,8 @@ function AiKeyCard() {
           </div>
         ) : (
           <>
-            <Input type="password" placeholder="Paste your Gemini API key" value={key} onChange={(e) => setKey(e.target.value)} autoComplete="off" />
-            <NativeSelect value={model} onChange={(e) => setModel(e.target.value)}>
+            <Input type="password" aria-label="Gemini API key" placeholder="Paste your Gemini API key" value={key} onChange={(e) => setKey(e.target.value)} autoComplete="off" />
+            <NativeSelect aria-label="Gemini model" value={model} onChange={(e) => setModel(e.target.value)}>
               <option value="gemini-2.5-flash">gemini-2.5-flash (recommended)</option>
               <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite (fastest)</option>
               <option value="gemini-2.5-pro">gemini-2.5-pro (best quality, lower free limits)</option>
