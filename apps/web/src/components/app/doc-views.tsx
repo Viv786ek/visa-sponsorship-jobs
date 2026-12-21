@@ -1,11 +1,11 @@
 'use client';
 
+import { monthYear } from '@/lib/utils';
 import { AlertTriangle, Copy, Download } from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { LOCAL_MODE } from '@/lib/session';
 import type { GeneratedDoc } from '@/lib/types';
 
 function copy(text: string) {
@@ -37,13 +37,13 @@ export function DocView({ doc, onDownload }: { doc: GeneratedDoc; onDownload?: (
           <div className="flex flex-wrap items-center gap-3">
             {doc.atsScoreBefore != null && (
               <Badge variant="success">
-                ATS keyword coverage {doc.atsScoreBefore}% → {doc.atsScoreAfter}%
+                Keyword coverage {doc.atsScoreBefore}% → {doc.atsScoreAfter}%
               </Badge>
             )}
             <Badge variant="outline">v{doc.version}</Badge>
             {onDownload && (
               <Button size="sm" onClick={onDownload}>
-                <Download /> Download {LOCAL_MODE ? 'Word' : 'DOCX'}
+                <Download /> Download as Word
               </Button>
             )}
           </div>
@@ -51,10 +51,10 @@ export function DocView({ doc, onDownload }: { doc: GeneratedDoc; onDownload?: (
             <Card className="border-warning/50">
               <CardContent className="space-y-1 p-4 text-sm">
                 <p className="flex items-center gap-2 font-medium text-warning">
-                  <AlertTriangle className="h-4 w-4" /> Honesty guardrails removed {doc.guardrailFlags.length} item(s)
+                  <AlertTriangle className="h-4 w-4" /> Removed because your resume doesn’t support it
                 </p>
                 {doc.guardrailFlags.map((f: string, i: number) => (
-                  <p key={i} className="text-muted-foreground">• {f}</p>
+                  <p key={i} className="text-muted-foreground">{f}</p>
                 ))}
               </CardContent>
             </Card>
@@ -79,7 +79,7 @@ export function DocView({ doc, onDownload }: { doc: GeneratedDoc; onDownload?: (
                 {c.experience.map((e: any, i: number) => (
                   <div key={i}>
                     <p className="font-medium">
-                      {e.title}, {e.company} <span className="font-normal text-muted-foreground">({e.startDate} – {e.current ? 'Present' : e.endDate})</span>
+                      {e.title}, {e.company} <span className="font-normal text-muted-foreground">({monthYear(e.startDate)} – {e.current ? 'now' : monthYear(e.endDate)})</span>
                     </p>
                     <ul className="ml-5 mt-1 list-disc space-y-0.5">
                       {e.bullets.map((b: string, j: number) => (
@@ -110,7 +110,7 @@ export function DocView({ doc, onDownload }: { doc: GeneratedDoc; onDownload?: (
         <div className="space-y-3">
           {onDownload && (
             <Button size="sm" onClick={onDownload}>
-              <Download /> Download {LOCAL_MODE ? 'Word' : 'DOCX'}
+              <Download /> Download as Word
             </Button>
           )}
           <CopyBlock title={c.subject} text={c.body} />

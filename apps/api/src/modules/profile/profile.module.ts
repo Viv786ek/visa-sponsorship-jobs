@@ -4,7 +4,9 @@ import { normalizeSkills, toCountryCode } from '@copilot/shared';
 import { z } from 'zod';
 import { AuthUser, CurrentUser } from '../../common/auth';
 import { ZodPipe } from '../../common/zod.pipe';
+import { CacheService } from '../../core/cache.service';
 import { PrismaService } from '../../core/prisma.service';
+import { QueueService } from '../queue/queue.module';
 
 const ProfilePatch = z.object({
   headline: z.string().max(200).optional(),
@@ -55,9 +57,16 @@ const PreferencesPatch = z.object({
   discoveryCompletedAt: z.coerce.date().nullable().optional(),
 });
 
+/** Preferences the matching engine reads. */
+const SCORING_FIELDS = ['titles', 'locations', 'remoteOnly', 'needsVisaSponsorship', 'countries', 'authorizedCountries', 'openToRelocation'] as const;
+
 @Injectable()
 export class ProfileService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly queue: QueueService,
+    private readonly cache: CacheService,
+  ) {}
 
   async get(userId: string) {
     const [profile, preferences] = await Promise.all([
@@ -67,16 +76,26 @@ export class ProfileService {
     return { profile, preferences };
   }
 
-  updateProfile(userId: string, patch: z.infer<typeof ProfilePatch>) {
-    return this.prisma.candidateProfile.update({
+  async updateProfile(userId: string, patch: z.infer<typeof ProfilePatch>) {
+    const profile = await this.prisma.candidateProfile.update({
       where: { userId },
       data: { ...patch, skills: patch.skills ? normalizeSkills(patch.skills) : undefined },
       omit: { embedding: true },
     });
+    if (patch.skills || patch.headline !== undefined) await this.changed(userId);
+    return profile;
   }
 
-  updatePreferences(userId: string, patch: z.infer<typeof PreferencesPatch>) {
-    return this.prisma.jobPreference.upsert({ where: { userId }, update: patch, create: { userId, ...patch } });
+  async updatePreferences(userId: string, patch: z.infer<typeof PreferencesPatch>) {
+    const prefs = await this.prisma.jobPreference.upsert({ where: { userId }, update: patch, create: { userId, ...patch } });
+    if (SCORING_FIELDS.some((f) => patch[f] !== undefined)) await this.changed(userId);
+    return prefs;
+  }
+
+  /** Scores depend on these values, so they are recomputed in the background. */
+  private async changed(userId: string) {
+    await this.queue.rematchUser(userId);
+    await this.cache.del(`dash:${userId}`);
   }
 }
 

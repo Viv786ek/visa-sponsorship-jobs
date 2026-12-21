@@ -1,101 +1,167 @@
 'use client';
 
 import { useQuery } from '@tanstack/react-query';
-import { Briefcase, CalendarClock, Gauge, MailWarning, Send, TrendingUp, XCircle } from 'lucide-react';
+import { ArrowRight, CalendarClock, Check, MailWarning, Sparkles, type LucideIcon } from 'lucide-react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
-import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { PageHeader, ScoreRing, StatCard } from '@/components/app/shared';
+import { JobCard } from '@/components/app/job-card';
+import { CountUp, ErrorState, JobListSkeleton, PageHeader, ScoreRing } from '@/components/app/shared';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/progress';
 import { useApi, useToken } from '@/lib/api';
-import type { DashboardStats } from '@/lib/types';
+import { useAppSession } from '@/lib/session';
+import type { DashboardStats, FeedResponse } from '@/lib/types';
+import { cn, formatDateTime } from '@/lib/utils';
 
-const PIPELINE_ORDER = ['DRAFT', 'APPLIED', 'SCREENING', 'INTERVIEWING', 'OFFER', 'REJECTED', 'GHOSTED'];
+// The chart library is the heaviest thing on this page, so it loads only when there is something to plot.
+const WeeklyChart = dynamic(() => import('@/components/app/weekly-chart'), { ssr: false, loading: () => <Skeleton className="h-64" /> });
+
+interface Upcoming {
+  id: string;
+  round: string;
+  scheduledAt: string;
+  application: { id: string; company: string; role: string };
+}
+
+const FUNNEL: Array<[label: string, status: string, counts: string[]]> = [
+  ['To apply', 'DRAFT', ['DRAFT']],
+  ['Applied', 'APPLIED', ['APPLIED']],
+  ['Screening', 'SCREENING', ['SCREENING']],
+  ['Interviewing', 'INTERVIEWING', ['INTERVIEWING']],
+  ['Offers', 'OFFER', ['OFFER', 'ACCEPTED']],
+];
 
 export default function DashboardPage() {
   const api = useApi();
   const { ready } = useToken();
-  const { data: s, isLoading } = useQuery({ queryKey: ['dashboard'], queryFn: () => api<DashboardStats>('/dashboard'), enabled: ready });
+  const { user } = useAppSession();
+  const stats = useQuery({ queryKey: ['dashboard'], queryFn: () => api<DashboardStats>('/dashboard'), enabled: ready });
+  const upcoming = useQuery({ queryKey: ['applications', 'upcoming'], queryFn: () => api<Upcoming[]>('/applications/interviews/upcoming'), enabled: ready });
+  const top = useQuery({ queryKey: ['feed', 'dashboard-top'], queryFn: () => api<FeedResponse>('/jobs/feed?sort=score&pageSize=3'), enabled: ready && !!stats.data?.hasResume });
 
-  if (isLoading || !s) {
+  const first = user?.name?.split(' ')[0];
+  const header = <PageHeader title={first ? `Hello, ${first}` : 'Your search'} description="What needs you today, and how the search is going." />;
+  const s = stats.data;
+
+  if (stats.error && !s)
     return (
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {Array.from({ length: 8 }).map((_, i) => (
-          <Skeleton key={i} className="h-28" />
-        ))}
-      </div>
+      <>
+        {header}
+        <ErrorState error={stats.error} onRetry={() => stats.refetch()} />
+      </>
     );
-  }
+  if (!s)
+    return (
+      <>
+        {header}
+        <div className="grid gap-4 lg:grid-cols-3" aria-busy="true">
+          <Skeleton className="h-52 lg:col-span-2" />
+          <Skeleton className="h-52" />
+        </div>
+      </>
+    );
+
+  if (!s.hasResume) return <FirstRun name={first} tracked={Object.keys(s.pipeline).length > 0} />;
+
+  const todo: Array<{ icon: LucideIcon; text: string; detail: string; href: string }> = [
+    ...(upcoming.data ?? []).slice(0, 2).map((i) => ({ icon: CalendarClock, text: `${i.round} with ${i.application.company}`, detail: formatDateTime(i.scheduledAt), href: `/applications?open=${i.application.id}` })),
+    ...(s.followUpsDue ? [{ icon: MailWarning, text: `${s.followUpsDue} follow-up${s.followUpsDue > 1 ? 's' : ''} due`, detail: 'No reply yet after a week', href: '/applications' }] : []),
+    ...(s.topMatches ? [{ icon: Sparkles, text: `${s.topMatches.toLocaleString()} strong match${s.topMatches > 1 ? 'es' : ''} to look at`, detail: 'Score 75 or higher, in any country', href: '/jobs?minScore=75' }] : []),
+  ];
+  const most = Math.max(1, ...FUNNEL.map(([, , c]) => c.reduce((n, k) => n + (s.pipeline[k] ?? 0), 0)));
 
   return (
     <>
-      {s.hasResume === false && (
-        <div className="mb-6 rounded-lg border border-primary/30 bg-accent p-4 text-sm text-accent-foreground">
-          <b>Start here:</b> run <Link href="/discover" className="underline">AI Job Discovery</Link>: drop your resume or LinkedIn PDF, answer five quick questions, and every job is scored for you.
-        </div>
-      )}
-      <PageHeader
-        title="Dashboard"
-        description="Your search at a glance."
-        actions={
-          <Button asChild>
-            <Link href="/jobs">See today&apos;s matches</Link>
-          </Button>
-        }
-      />
-
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <Card className="sm:col-span-2 lg:col-span-1">
-          <CardContent className="flex items-center justify-around p-5">
-            <ScoreRing score={s.resumeHealth} size={84} label="Resume health" />
-            <ScoreRing score={s.avgMatchScore} size={84} label="Avg job match" />
+      {header}
+      <div className="grid gap-4 lg:grid-cols-3">
+        <section className="rounded-xl bg-ink p-5 text-ink-foreground sm:p-6 lg:col-span-2">
+          <h2 className="font-display text-lg font-semibold">Next up</h2>
+          {todo.length ? (
+            <ul className="mt-3 divide-y divide-ink-line">
+              {todo.map((t, i) => (
+                <li key={t.text} className="animate-rise" style={{ animationDelay: `${i * 60}ms` }}>
+                  <Link href={t.href} className="group flex items-center gap-4 rounded py-3.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-foreground">
+                    <t.icon className="h-5 w-5 shrink-0 text-stamp" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block font-medium">{t.text}</span>
+                      <span className="block text-sm text-ink-muted">{t.detail}</span>
+                    </span>
+                    <ArrowRight className="h-4 w-4 text-ink-muted transition-transform duration-200 group-hover:translate-x-1 group-hover:text-ink-foreground" />
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-3 text-ink-muted">
+              Nothing is waiting on you.{' '}
+              <Link href="/settings" className="text-ink-foreground underline underline-offset-4">
+                Add a country or role
+              </Link>{' '}
+              to widen your matches.
+            </p>
+          )}
+        </section>
+        <Card>
+          <CardContent className="flex h-full items-center justify-around p-5">
+            <ScoreRing score={s.resumeHealth} size={92} label="Resume health" />
+            <ScoreRing score={s.avgMatchScore} size={92} label="Top-50 average" />
           </CardContent>
         </Card>
-        <StatCard
-          label="ATS improvement"
-          value={s.atsImprovement.documents ? `+${s.atsImprovement.delta}` : '—'}
-          hint={s.atsImprovement.documents ? `${s.atsImprovement.avgBefore}% → ${s.atsImprovement.avgAfter}% keyword coverage across ${s.atsImprovement.documents} resumes` : 'Tailor a resume to see your ATS lift'}
-          icon={<TrendingUp className="h-4 w-4" />}
-        />
-        <StatCard label="Strong matches (75+)" value={s.topMatches} icon={<Gauge className="h-4 w-4" />} />
-        <StatCard label="Response rate" value={`${s.responseRate}%`} hint={`${s.applied} applications sent`} icon={<Send className="h-4 w-4" />} />
-        <StatCard label="Applied" value={s.applied} icon={<Briefcase className="h-4 w-4" />} />
-        <StatCard label="Interviews" value={s.interviews} hint={`${s.upcomingInterviews} upcoming`} icon={<CalendarClock className="h-4 w-4" />} />
-        <StatCard label="Rejections" value={s.rejections} hint={`${s.offers} offers`} icon={<XCircle className="h-4 w-4" />} />
-        <StatCard label="Follow-ups due" value={s.followUpsDue} icon={<MailWarning className="h-4 w-4" />} />
       </div>
 
-      <div className="mt-6 grid gap-4 lg:grid-cols-3">
+      <section className="mt-8">
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="font-display text-xl font-semibold">Best matches right now</h2>
+          <Button variant="ghost" asChild>
+            <Link href="/jobs">
+              All jobs <ArrowRight />
+            </Link>
+          </Button>
+        </div>
+        {top.error ? (
+          <ErrorState error={top.error} onRetry={() => top.refetch()} />
+        ) : !top.data ? (
+          <JobListSkeleton rows={3} />
+        ) : top.data.items.length ? (
+          <div className="space-y-3">
+            {top.data.items.map((m, i) => (
+              <JobCard key={m.id} m={m} index={i} compact />
+            ))}
+          </div>
+        ) : (
+          <p className="text-sm text-muted-foreground">{top.data.matching ? 'Scoring jobs for you. Your first matches appear in a moment.' : 'No matches yet. Add a country or role in Settings.'}</p>
+        )}
+      </section>
+
+      <div className="mt-8 grid gap-4 lg:grid-cols-3">
         <Card className="lg:col-span-2">
           <CardHeader>
-            <CardTitle>Applications vs responses</CardTitle>
-            <CardDescription>Last 12 weeks</CardDescription>
+            <CardTitle>Applications</CardTitle>
+            <CardDescription className="tnum">{s.applied ? `${s.applied} sent, ${s.responseRate}% got a reply` : 'None sent yet'}</CardDescription>
           </CardHeader>
-          <CardContent className="h-72">
-            {s.weekly.length ? (
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={s.weekly}>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} className="stroke-border" />
-                  <XAxis dataKey="week" tickLine={false} axisLine={false} fontSize={12} />
-                  <YAxis allowDecimals={false} tickLine={false} axisLine={false} fontSize={12} width={28} />
-                  <Tooltip />
-                  <Legend />
-                  <Bar dataKey="applied" name="Applied" fill="hsl(var(--primary))" radius={[4, 4, 0, 0]} />
-                  <Bar dataKey="responses" name="Responses" fill="hsl(var(--success))" radius={[4, 4, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            ) : (
-              <p className="pt-16 text-center text-sm text-muted-foreground">Mark applications as Applied to start tracking.</p>
-            )}
+          <CardContent className="space-y-1">
+            {FUNNEL.map(([label, status, counts]) => {
+              const n = counts.reduce((x, k) => x + (s.pipeline[k] ?? 0), 0);
+              return (
+                <Link key={status} href={`/applications?status=${status}`} className="grid grid-cols-[6.5rem_1fr_2rem] items-center gap-3 rounded-md px-2 py-1.5 text-sm transition-colors hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                  <span>{label}</span>
+                  <span className="h-5 rounded bg-secondary/60">
+                    <span className={cn('block h-full origin-left animate-grow rounded', status === 'OFFER' ? 'bg-success' : 'bg-primary')} style={{ width: `${(n / most) * 100}%` }} />
+                  </span>
+                  <span className="tnum text-right font-medium">
+                    <CountUp value={n} />
+                  </span>
+                </Link>
+              );
+            })}
           </CardContent>
         </Card>
-
         <Card>
           <CardHeader>
-            <CardTitle>Skill gaps in your matches</CardTitle>
-            <CardDescription>Most-requested skills you don&apos;t list yet</CardDescription>
+            <CardTitle>Skills you’re often missing</CardTitle>
+            <CardDescription>Across your best 100 matches</CardDescription>
           </CardHeader>
           <CardContent className="flex flex-wrap gap-2">
             {s.topMissingSkills.length ? (
@@ -105,25 +171,61 @@ export default function DashboardPage() {
                 </Badge>
               ))
             ) : (
-              <p className="text-sm text-muted-foreground">No recurring gaps yet.</p>
+              <p className="text-sm text-muted-foreground">No recurring gaps.</p>
             )}
           </CardContent>
         </Card>
       </div>
 
-      <Card className="mt-6">
-        <CardHeader>
-          <CardTitle>Pipeline</CardTitle>
-        </CardHeader>
-        <CardContent className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
-          {PIPELINE_ORDER.map((k) => (
-            <Link key={k} href={`/applications?status=${k}`} className="rounded-md border p-3 text-center hover:bg-secondary">
-              <div className="text-2xl font-bold">{s.pipeline[k] ?? 0}</div>
-              <div className="text-xs capitalize text-muted-foreground">{k.toLowerCase()}</div>
-            </Link>
-          ))}
-        </CardContent>
-      </Card>
+      {s.weekly.length > 0 && (
+        <Card className="mt-4">
+          <CardHeader>
+            <CardTitle>Applications and replies by week</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <WeeklyChart data={s.weekly} />
+          </CardContent>
+        </Card>
+      )}
+      {s.atsImprovement.documents > 0 && (
+        <p className="tnum mt-4 text-sm text-muted-foreground">
+          Tailoring raised keyword coverage from {s.atsImprovement.avgBefore}% to {s.atsImprovement.avgAfter}% on average, across {s.atsImprovement.documents} resume{s.atsImprovement.documents > 1 ? 's' : ''}.
+        </p>
+      )}
     </>
+  );
+}
+
+function FirstRun({ name, tracked }: { name?: string; tracked: boolean }) {
+  const steps: Array<{ title: string; body: string; href: string; done?: boolean }> = [
+    { title: 'Add your resume', body: 'A file, your LinkedIn PDF, or pasted text.', href: '/discover' },
+    { title: 'Say where you can work', body: 'Countries you want, and where you need a sponsor.', href: '/discover' },
+    { title: 'Track an application', body: 'Add one you already sent and we’ll remind you to follow up.', href: '/applications', done: tracked },
+  ];
+  return (
+    <div className="overflow-hidden rounded-xl bg-ink text-ink-foreground">
+      <div className="p-6 sm:p-10">
+        <h1 className="font-display text-3xl font-semibold tracking-tight sm:text-4xl">{name ? `Welcome, ${name}` : 'Welcome'}</h1>
+        <p className="mt-2 max-w-lg text-ink-muted">Your matches appear as soon as we’ve read your resume. It takes about two minutes.</p>
+        <Button asChild size="lg" className="mt-6">
+          <Link href="/discover">
+            Add my resume <ArrowRight />
+          </Link>
+        </Button>
+      </div>
+      <ol className="grid border-t border-ink-line md:grid-cols-3 md:divide-x md:divide-ink-line">
+        {steps.map((s, i) => (
+          <li key={s.title}>
+            <Link href={s.href} className="flex h-full gap-4 p-6 transition-colors hover:bg-ink-raised focus-visible:bg-ink-raised focus-visible:outline-none">
+              <span className={cn('flex h-7 w-7 shrink-0 items-center justify-center rounded-full border text-sm font-semibold', s.done ? 'border-stamp bg-stamp text-ink' : 'border-ink-line')}>{s.done ? <Check className="h-4 w-4" /> : i + 1}</span>
+              <span>
+                <span className="block font-medium">{s.title}</span>
+                <span className="block text-sm text-ink-muted">{s.body}</span>
+              </span>
+            </Link>
+          </li>
+        ))}
+      </ol>
+    </div>
   );
 }

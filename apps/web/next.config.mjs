@@ -1,6 +1,6 @@
 /**
  * Two build targets:
- *  - default: full SaaS frontend (Vercel) with Auth.js, middleware and security headers
+ *  - default: full SaaS frontend with Auth.js, middleware and security headers
  *  - BUILD_TARGET=pages: static export for GitHub Pages; the API runs in the browser (demo mode)
  */
 const isPages = process.env.BUILD_TARGET === 'pages';
@@ -18,20 +18,15 @@ const nextConfig = {
   reactStrictMode: true,
   transpilePackages: ['@copilot/shared'],
   poweredByHeader: false,
+  // No page uses next/image; this also switches the public image-resizing endpoint off.
+  images: { unoptimized: true },
   ...(isPages
     ? {
         output: 'export',
         basePath,
         trailingSlash: true,
-        images: { unoptimized: true },
       }
     : {
-        images: {
-          remotePatterns: [
-            { protocol: 'https', hostname: '**.googleusercontent.com' },
-            { protocol: 'https', hostname: 'avatars.githubusercontent.com' },
-          ],
-        },
         async headers() {
           return [{ source: '/(.*)', headers: securityHeaders }];
         },

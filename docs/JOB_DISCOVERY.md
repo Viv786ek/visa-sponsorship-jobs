@@ -42,7 +42,7 @@ Site positioning: roles **posted today** at funded startups; sources YC Work at 
 | Area | State |
 |---|---|
 | Vision / users | AI job-search copilot for software, data and AI professionals targeting global, remote and visa-sponsored roles |
-| Frontend | Next.js 14 App Router, ShadCN-style components, React Query; two editions from one codebase: server (Auth.js) and local (GitHub Pages, in-browser API) |
+| Frontend | Next.js 15 App Router, ShadCN-style components, React Query; two editions from one codebase: server (Auth.js) and local (GitHub Pages, in-browser API) |
 | Backend | NestJS + Prisma (Postgres) + BullMQ workers; modules for auth, profile, resumes, jobs, matching, documents, applications, dashboard, internal (n8n) |
 | Job data | `packages/connectors`: 7 ATS APIs, 7 public feeds, 4 keyed aggregators, careers-page crawler, sponsor registers; harvested every 6 h |
 | Intelligence | `packages/shared`: location/visa NLP, deterministic resume parser, matching engine, guardrails, generators |
@@ -148,7 +148,7 @@ Verified Nov 2026; terms change, so re-check before launch.
 | Ollama / LM Studio | Local LLM | Free, your hardware | No | Model-licence dependent (Llama, Qwen, Mistral) | Medium | ✅ server (`OPENAI_COMPAT_*`) |
 | GitHub Pages | Static hosting | 1 GB site, 100 GB/month soft | No | **Not allowed for commercial SaaS** | Done | ✅ current host (portfolio) |
 | Cloudflare Pages | Static hosting | Free plan | No | Allowed | Low | Phase 2 |
-| Neon Postgres | DB | Free plan | Yes | Allowed | Low | Server edition |
+| Render Postgres | DB | Paid plan | Yes | Allowed | Low | Server edition |
 | Upstash Redis | Cache/queue | Free plan | Yes | Allowed | Low | Server edition |
 | Cloudflare R2 | Storage | Free 10 GB | Yes | Allowed | Low | Server edition |
 

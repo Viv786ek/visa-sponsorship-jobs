@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { Suspense } from 'react';
 import { DocView } from '@/components/app/doc-views';
-import { PageHeader } from '@/components/app/shared';
+import { ErrorState, PageHeader } from '@/components/app/shared';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/progress';
 import { download, useApi, useToken } from '@/lib/api';
@@ -24,8 +24,9 @@ function DocumentDetail() {
   const id = useSearchParams().get('id') ?? '';
   const api = useApi();
   const { ready } = useToken();
-  const { data: doc } = useQuery({ queryKey: ['doc', id], queryFn: () => api<GeneratedDoc>(`/documents/${id}`), enabled: ready && !!id });
+  const { data: doc, error, refetch } = useQuery({ queryKey: ['doc', id], queryFn: () => api<GeneratedDoc>(`/documents/${id}`), enabled: ready && !!id });
 
+  if (!id || (error && !doc)) return <ErrorState error={error ?? { message: 'This link is missing the document.' }} onRetry={id ? () => refetch() : undefined} />;
   if (!doc) return <Skeleton className="h-96" />;
 
   async function downloadDocx() {

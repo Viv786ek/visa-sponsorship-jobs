@@ -1,6 +1,8 @@
 import {
   DeleteObjectCommand,
+  DeleteObjectsCommand,
   GetObjectCommand,
+  ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
@@ -61,6 +63,19 @@ export class StorageService {
       }),
       { expiresIn },
     );
+  }
+
+  /** Removes every file belonging to a user. Throws on failure so account deletion never silently leaves files behind. */
+  async deleteUserFiles(userId: string): Promise<number> {
+    let deleted = 0;
+    for (;;) {
+      const page = await this.s3.send(new ListObjectsV2Command({ Bucket: this.bucket, Prefix: `users/${userId}/` }));
+      const keys = (page.Contents ?? []).flatMap((o) => (o.Key ? [{ Key: o.Key }] : []));
+      if (!keys.length) return deleted;
+      const res = await this.s3.send(new DeleteObjectsCommand({ Bucket: this.bucket, Delete: { Objects: keys, Quiet: true } }));
+      if (res.Errors?.length) throw new Error(`Could not delete ${res.Errors.length} stored files`);
+      deleted += keys.length;
+    }
   }
 
   async delete(key: string): Promise<void> {

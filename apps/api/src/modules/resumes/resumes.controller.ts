@@ -14,14 +14,14 @@ import { ApiBearerAuth, ApiConsumes, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { z } from 'zod';
 import { AuthUser, CurrentUser } from '../../common/auth';
-import { ZodPipe } from '../../common/zod.pipe';
+import { HttpUrl, ZodPipe } from '../../common/zod.pipe';
 import { ResumesService } from './resumes.service';
 import { MAX_RESUME_BYTES } from './text-extractor';
 
 const TextBody = z.object({
   text: z.string().min(150).max(60_000),
   source: z.enum(['linkedin', 'paste']).default('paste'),
-  linkedinUrl: z.string().url().optional(),
+  linkedinUrl: HttpUrl.optional(),
 });
 
 @ApiTags('resumes')
@@ -50,8 +50,9 @@ export class ResumesController {
   }
 
   @Get(':id')
-  get(@CurrentUser() u: AuthUser, @Param('id') id: string) {
-    return this.resumes.get(u.id, id);
+  async get(@CurrentUser() u: AuthUser, @Param('id') id: string) {
+    const { storageKey: _k, rawText: _t, ...r } = await this.resumes.get(u.id, id);
+    return r;
   }
 
   @Get(':id/download')

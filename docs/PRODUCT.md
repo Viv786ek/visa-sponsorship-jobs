@@ -20,6 +20,9 @@ Name options if you rebrand: **Tailr**, **HireLoop**, **Applyly**, **OfferPath**
 /dashboard        KPIs: resume health, avg match, ATS lift, applied, interviews, rejections, response rate, follow-ups due; weekly chart; skill gaps; pipeline
 /jobs             Ranked feed · filters (score, source, remote, saved) · import by URL/paste · run search
 /jobs/:id         Tabs: Match & gaps · JD analysis · Tailored resume · Cover letter · Outreach · Interview prep · [Track application]
+/discover         Guided start: resume → review → preferences → matches
+/saved            Saved jobs
+/insights         Skills, countries, visas and pay across your matches
 /analyzer         Paste-a-JD → analysis + match without saving
 /resumes          Drag-drop upload · parsed profile · health checklist with fixes
 /applications     Kanban (Draft→Offer/Rejected) ⇄ table · inline status change · interviews · follow-up flags
@@ -48,7 +51,7 @@ Name options if you rebrand: **Tailr**, **HireLoop**, **Applyly**, **OfferPath**
 Unit economics: a full tailored-resume + cover-letter pair costs ≈ $0.01–0.03 on mini/flash-tier models; AI-response caching and deterministic scoring keep match cost ≈ $0.
 
 ## Roadmap
-- **v1.1** Stripe/Razorpay billing (plan already enforced via `User.plan` + quota) · account deletion · Chrome extension for one-click import.
+- **v1.1** Stripe/Razorpay billing (plan already enforced via `User.plan` + quota) · Chrome extension for one-click import.
 - **v1.2** Gmail integration: classify recruiter replies → auto-update status (endpoint and n8n webhook already exist).
 - **v1.3** pgvector ANN retrieval · salary insights · referral finder.
 - **v2** Mock interviews with voice · cohort analytics for placement cells.

@@ -24,14 +24,16 @@ export class AnthropicProvider implements LlmProvider {
       : req.system;
     const res = await this.client!.messages.create({
       model,
-      max_tokens: req.maxTokens ?? 4096,
-      temperature: req.temperature ?? 0.2,
+      // No temperature: current Claude models reject sampling parameters. They also think before answering,
+      // which counts towards max_tokens, so the limit leaves room for that on top of the answer.
+      max_tokens: (req.maxTokens ?? 4096) + 8000,
       system,
       messages: [{ role: 'user', content: req.user }],
     });
     const text = res.content
       .map((block) => (block.type === 'text' ? block.text : ''))
       .join('');
+    if (!text) throw new Error(`Claude returned no text (stop reason: ${res.stop_reason})`);
     return {
       text,
       model,

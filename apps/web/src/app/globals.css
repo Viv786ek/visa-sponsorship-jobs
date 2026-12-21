@@ -2,54 +2,111 @@
 @tailwind components;
 @tailwind utilities;
 
+/*
+ * Identity: travel documents. Ink-navy surfaces, indigo for action, and a "visa green" reserved for
+ * one meaning only: this employer can sponsor you / you qualify. Don't use success green as decoration.
+ */
 @layer base {
   :root {
-    --background: 0 0% 100%;
-    --foreground: 222 47% 11%;
+    --background: 228 33% 98%;
+    --foreground: 230 35% 14%;
     --card: 0 0% 100%;
-    --card-foreground: 222 47% 11%;
-    --primary: 243 75% 59%;
+    --card-foreground: 230 35% 14%;
+    --primary: 243 75% 57%;
     --primary-foreground: 0 0% 100%;
-    --secondary: 220 14% 96%;
-    --secondary-foreground: 222 47% 11%;
-    --muted: 220 14% 96%;
-    --muted-foreground: 220 9% 46%;
+    --secondary: 228 24% 94%;
+    --secondary-foreground: 230 35% 18%;
+    --muted: 228 24% 94%;
+    --muted-foreground: 228 11% 42%;
     --accent: 243 100% 97%;
-    --accent-foreground: 243 75% 40%;
-    --destructive: 0 72% 51%;
+    --accent-foreground: 243 68% 42%;
+    --destructive: 0 72% 48%;
     --destructive-foreground: 0 0% 100%;
-    --success: 152 69% 36%;
-    --warning: 32 95% 44%;
-    --border: 220 13% 91%;
-    --input: 220 13% 91%;
-    --ring: 243 75% 59%;
-    --radius: 0.6rem;
+    --success: 158 78% 27%;
+    --warning: 30 92% 35%;
+    --border: 228 20% 89%;
+    --input: 228 18% 84%;
+    --ring: 243 75% 57%;
+    --ink: 232 48% 11%;
+    --ink-raised: 232 38% 16%;
+    --ink-line: 232 26% 26%;
+    --ink-foreground: 228 40% 96%;
+    --ink-muted: 228 22% 70%;
+    --stamp: 156 60% 58%;
+    --radius: 0.75rem;
+    --shadow-lift: 0 1px 2px hsl(232 48% 11% / 0.05), 0 12px 28px -12px hsl(232 48% 11% / 0.18);
+    color-scheme: light;
   }
   .dark {
-    --background: 224 30% 7%;
-    --foreground: 210 20% 96%;
-    --card: 224 28% 10%;
-    --card-foreground: 210 20% 96%;
-    --primary: 243 90% 70%;
-    --primary-foreground: 224 30% 7%;
-    --secondary: 223 20% 16%;
-    --secondary-foreground: 210 20% 96%;
-    --muted: 223 20% 16%;
-    --muted-foreground: 218 11% 65%;
-    --accent: 243 30% 20%;
-    --accent-foreground: 243 90% 85%;
-    --destructive: 0 70% 60%;
-    --destructive-foreground: 0 0% 100%;
-    --success: 152 60% 50%;
-    --warning: 38 92% 55%;
-    --border: 223 20% 18%;
-    --input: 223 20% 18%;
-    --ring: 243 90% 70%;
+    --background: 232 36% 8%;
+    --foreground: 228 40% 95%;
+    --card: 232 30% 11.5%;
+    --card-foreground: 228 40% 95%;
+    --primary: 243 92% 74%;
+    --primary-foreground: 232 48% 11%;
+    --secondary: 232 23% 18%;
+    --secondary-foreground: 228 40% 95%;
+    --muted: 232 23% 18%;
+    --muted-foreground: 228 14% 67%;
+    --accent: 243 34% 21%;
+    --accent-foreground: 243 92% 86%;
+    --destructive: 0 78% 68%;
+    --destructive-foreground: 232 48% 11%;
+    --success: 156 56% 55%;
+    --warning: 38 90% 62%;
+    --border: 232 20% 21%;
+    --input: 232 18% 28%;
+    --ring: 243 92% 74%;
+    --ink: 232 44% 6%;
+    --ink-raised: 232 32% 12%;
+    --shadow-lift: 0 1px 2px hsl(0 0% 0% / 0.3), 0 12px 28px -12px hsl(0 0% 0% / 0.7);
+    color-scheme: dark;
   }
   * {
     @apply border-border;
   }
+  html {
+    scroll-behavior: smooth;
+  }
   body {
     @apply bg-background text-foreground antialiased;
+  }
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+  .tnum {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@layer components {
+  .skeleton {
+    @apply relative overflow-hidden rounded-md bg-muted;
+  }
+  .skeleton::after {
+    content: '';
+    @apply absolute inset-0 -translate-x-full animate-shimmer;
+    background: linear-gradient(90deg, transparent, hsl(var(--card) / 0.7), transparent);
+  }
+  .eyebrow {
+    @apply text-xs font-semibold tracking-wide text-muted-foreground;
+  }
+}
+
+/* Motion explains state changes; people who ask for less get none. */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
   }
 }

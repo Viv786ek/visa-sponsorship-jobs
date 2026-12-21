@@ -46,21 +46,24 @@ export function fixMojibake(s: string): string {
 }
 
 export function enrichJob(input: RawJob, regs: SponsorRegisters | null = null): EnrichedJob {
-  const raw: RawJob = { ...input, title: fixMojibake(input.title), company: fixMojibake(input.company), description: fixMojibake(input.description) };
+  const raw: RawJob = { ...input, title: fixMojibake(input.title), location: input.location ? fixMojibake(input.location) : input.location, company: fixMojibake(input.company), description: fixMojibake(input.description) };
   const loc = parseLocation(raw.location, raw.remoteHint ? 'Remote' : null);
   const hinted = toCountryCode(raw.countryHint ?? null);
   const countries = [...new Set([...(hinted ? [hinted] : []), ...loc.countries])];
   const remote = raw.remoteHint ?? loc.remote;
   const hybrid = raw.hybridHint ?? loc.hybrid;
-  let remoteScope: RemoteScope = remote ? (loc.remoteScope ?? (countries.length ? 'COUNTRY' : 'GLOBAL')) : null;
+  let remoteScope: RemoteScope = remote ? (loc.remoteScope ?? (countries.length ? 'COUNTRY' : null)) : null;
   // "Developer Advocate (Germany)" with location "Remote": the title carries the country restriction.
-  if (remoteScope === 'GLOBAL') {
+  if (remote && !countries.length) {
     const inTitle = parseLocation(raw.title.match(/\(([^)]+)\)|[-–|]\s*([^-–|]+)$/)?.slice(1).find(Boolean) ?? null).countries;
     if (inTitle.length) {
       countries.push(...inTitle.filter((c) => !countries.includes(c)));
       remoteScope = 'COUNTRY';
     }
   }
+  // "Senior Software Engineer LATAM", remote: the title names the region.
+  if (remote && !remoteScope && !loc.regions.length) loc.regions = parseLocation(raw.title).regions;
+  if (remote && !remoteScope && loc.regions.length) remoteScope = 'REGION';
   const text = `${raw.title}\n${raw.description}`;
   const analysis = analyzeJdHeuristic(raw.description, raw.title);
   const visa = assessVisa(text, { sponsorRegister: sponsorFor(regs, raw.company, countries) });

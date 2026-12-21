@@ -1,6 +1,7 @@
 import { ArgumentsHost, Catch, ExceptionFilter, HttpException, HttpStatus, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { Request, Response } from 'express';
+import { reportError } from './error-report';
 
 /** Uniform error envelope: { statusCode, error, message, path, timestamp }. */
 @Catch()
@@ -23,13 +24,19 @@ export class AllExceptionsFilter implements ExceptionFilter {
       if (exception.code === 'P2025') {
         status = HttpStatus.NOT_FOUND;
         body = { message: 'Resource not found' };
+      } else if (exception.code === 'P2003') {
+        status = HttpStatus.BAD_REQUEST;
+        body = { message: 'A referenced item no longer exists' };
       } else if (exception.code === 'P2002') {
         status = HttpStatus.CONFLICT;
         body = { message: 'Resource already exists' };
       }
     }
 
-    if (status >= 500) this.logger.error(exception instanceof Error ? exception.stack : exception);
+    if (status >= 500) {
+      this.logger.error(exception instanceof Error ? exception.stack : exception);
+      void reportError(`${req.method} ${req.path}`, exception);
+    }
 
     res.status(status).json({
       statusCode: status,

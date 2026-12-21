@@ -1,11 +1,11 @@
 'use client';
 
 import { useQuery } from '@tanstack/react-query';
+import { Bookmark } from 'lucide-react';
 import Link from 'next/link';
 import { JobCard } from '@/components/app/job-card';
-import { EmptyState, PageHeader } from '@/components/app/shared';
+import { EmptyState, ErrorState, JobListSkeleton, PageHeader } from '@/components/app/shared';
 import { Button } from '@/components/ui/button';
-import { Skeleton } from '@/components/ui/progress';
 import { useApi, useToken } from '@/lib/api';
 import type { FeedResponse } from '@/lib/types';
 
@@ -16,22 +16,24 @@ export default function SavedJobsPage() {
 
   return (
     <>
-      <PageHeader title="Saved jobs" description="Roles you bookmarked. Open one to tailor your resume, prepare, and apply." />
-      {saved.isLoading && <Skeleton className="h-40" />}
+      <PageHeader title="Saved jobs" description="Open one to tailor your resume, prepare and apply." />
+      {!saved.data && !saved.error && <JobListSkeleton rows={3} />}
+      {saved.error && !saved.data && <ErrorState error={saved.error} onRetry={() => saved.refetch()} />}
       {saved.data && saved.data.items.length === 0 && (
         <EmptyState
+          icon={Bookmark}
           title="Nothing saved yet"
-          description="Tap the bookmark on any job in AI Job Discovery or Recommended Jobs to keep it here."
+          description="Use the bookmark on any job to keep it here."
           action={
             <Button asChild>
-              <Link href="/discover">Discover jobs</Link>
+              <Link href="/jobs">Browse jobs</Link>
             </Button>
           }
         />
       )}
       <div className="space-y-3">
-        {saved.data?.items.map((m) => (
-          <JobCard key={m.id} m={m} />
+        {saved.data?.items.filter((m) => m.saved).map((m, i) => (
+          <JobCard key={m.id} m={m} index={i} />
         ))}
       </div>
     </>

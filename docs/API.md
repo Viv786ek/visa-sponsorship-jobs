@@ -8,10 +8,30 @@ Errors: `{ statusCode, message, errors?: [{path, message}], path, timestamp }`.
 ## Auth
 | Method | Path | Body | Notes |
 |---|---|---|---|
-| POST | `/auth/register` | `{email, password, name?}` | public · 5/min → `{accessToken, user}` |
+| POST | `/auth/register` | `{email, password, name?, acceptTerms: true}` | public · 5/min → `{accessToken, user}` |
 | POST | `/auth/login` | `{email, password}` | public · 10/min |
 | POST | `/auth/oauth` | `{email, name, image, provider, providerAccountId}` | internal (called by Auth.js) |
+| POST | `/auth/forgot-password` | `{email}` | public · always the same answer, whether or not the account exists |
+| POST | `/auth/reset-password` | `{token, password}` | public · link works once, for one hour; ends every session |
+| POST | `/auth/verify-email` | `{token}` | public · link works once, for 48 hours |
+| POST | `/auth/resend-verification` | | 3 per 15 min |
 | GET | `/auth/me` | | current user |
+
+## Account
+| Method | Path | Body | Notes |
+|---|---|---|---|
+| GET | `/account/usage` | | AI calls used this month |
+| GET | `/account/export` | | everything stored about the user, as JSON, without secrets |
+| PUT | `/account/password` | `{currentPassword?, newPassword}` | ends every session |
+| POST | `/account/sign-out-everywhere` | | ends every session |
+| DELETE | `/account` | `{confirmEmail, password?}` | removes the account, its data and its files |
+| POST | `/account/unsubscribe` | | public, from the link in match emails |
+
+## Public
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/public/stats` | open jobs, companies and top countries for the landing page |
+| GET | `{API_URL}/health` | database and Redis status, for uptime checks |
 
 ## Profile
 | Method | Path | Body |
@@ -39,6 +59,8 @@ Errors: `{ statusCode, message, errors?: [{path, message}], path, timestamp }`.
 | POST | `/jobs/analyze` | `{description, title?, company?}` → `{analysis, match}` (not persisted) |
 | POST | `/jobs/search/run` | queue a discovery run for me |
 | POST | `/jobs/career-pages` | `{url, name?}` track a Greenhouse/Lever/Ashby board |
+| GET | `/jobs/countries` · `/jobs/sources` | values for the filters |
+| GET | `/insights?countries=GB,DE` | skills, countries, visas and pay across the user's matches |
 | GET | `/jobs/:id` | `{job, match, documents}` |
 | PATCH | `/jobs/:id` | `{saved?, dismissed?}` |
 
@@ -72,6 +94,7 @@ Errors: `{ statusCode, message, errors?: [{path, message}], path, timestamp }`.
 |---|---|---|
 | GET | `/dashboard` | resume health, avg match, ATS improvement, pipeline, response rate, weekly series, top skill gaps |
 | GET | `/notifications?unread=true` | |
+| GET | `/notifications/unread-count` | |
 | POST | `/notifications/:id/read` | `:id` may be `all` |
 
 ## Internal (n8n) — `x-internal-key` required

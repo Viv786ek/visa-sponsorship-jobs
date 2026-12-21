@@ -83,6 +83,12 @@ function sentences(text: string): string[] {
     .filter((s) => s.length > 10);
 }
 
+/** The single line of the posting that says it, when bullets without full stops ran together into one long sentence. */
+function quote(sentence: string, lines: string[], re: RegExp) {
+  const line = lines.find((l) => re.test(l) && sentence.includes(l)) ?? sentence;
+  return line.length > 220 ? `${line.slice(0, 217)}…` : line;
+}
+
 export function assessVisa(text: string, opts: { sponsorRegister?: string | null } = {}): VisaAssessment {
   let score = 0;
   const visaTypes = new Set<string>();
@@ -91,13 +97,14 @@ export function assessVisa(text: string, opts: { sponsorRegister?: string | null
   let negative = false;
   let relocation = false;
 
+  const lines = text.split(/\n+/).map((l) => l.replace(/\s+/g, ' ').replace(/^ ?[-*•] /, '').trim()).filter(Boolean);
   for (const s of sentences(text)) {
-    let hit = false;
+    let hit: RegExp | null = null;
     for (const r of NEGATIVE) {
       if (r.re.test(s)) {
         score += r.weight;
         negative = negative || r.weight <= -70;
-        hit = true;
+        hit = r.re;
         break;
       }
     }
@@ -106,17 +113,18 @@ export function assessVisa(text: string, opts: { sponsorRegister?: string | null
         if (r.re.test(s)) {
           score += r.weight;
           if (r.label) visaTypes.add(r.label);
-          hit = true;
+          hit ??= r.re;
         }
       }
     }
-    if (RELOCATION.some((re) => re.test(s))) {
+    const moves = RELOCATION.find((re) => re.test(s));
+    if (moves) {
       relocation = true;
       score += 15;
-      hit = true;
+      hit ??= moves;
     }
     for (const [re, cc] of AUTH_COUNTRY) if (re.test(s)) requires.add(cc);
-    if (hit && evidence.length < 4) evidence.push(s.length > 220 ? `${s.slice(0, 217)}…` : s);
+    if (hit && evidence.length < 4) evidence.push(quote(s, lines, hit));
   }
 
   if (opts.sponsorRegister && !negative) {

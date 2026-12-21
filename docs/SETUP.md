@@ -3,7 +3,7 @@
 ## Prerequisites
 - Node.js 20+ and npm 10+
 - Docker Desktop (for Postgres, Redis, MinIO, n8n)
-- At least one AI key: OpenAI (also enables embeddings), Anthropic, or Gemini
+- An AI key is optional. Without one, parsing and documents use the built-in rules
 
 ## 1. Install
 ```bash
@@ -24,7 +24,7 @@ Postgres :5432 · Redis :6379 · MinIO :9000 (console :9001, bucket `job-copilot
 cp .env.example apps/api/.env
 cp .env.example apps/web/.env.local
 ```
-- In `apps/api/.env`: set `JWT_SECRET`, `INTERNAL_API_KEY`, and at least one AI key.
+- In `apps/api/.env`: set `JWT_SECRET` and `INTERNAL_API_KEY`.
 - In `apps/web/.env.local`: set `AUTH_SECRET` and the same `INTERNAL_API_KEY` (uncomment it).
 - For local n8n events set `N8N_WEBHOOK_BASE_URL=http://localhost:5678/webhook`.
 
@@ -32,15 +32,14 @@ cp .env.example apps/web/.env.local
 ```bash
 cd apps/api
 npx prisma migrate deploy
-npm run prisma:seed       # demo user + 5 public career boards
+npm run prisma:seed       # verified company boards
 cd ../..
 ```
 
 ## 5. Run
-Three processes (separate terminals):
+With `RUN_WORKER=true` the API also runs the background jobs, so two terminals are enough:
 ```bash
 npm run dev -w @copilot/api          # API on :4000, Swagger at /docs
-npm run dev:worker -w @copilot/api   # BullMQ worker + schedules
 npm run dev -w @copilot/web          # Web on :3000
 ```
 
@@ -51,15 +50,15 @@ npm run dev -w @copilot/web          # Web on :3000
 
 ## 7. Tests
 ```bash
-npm test -w @copilot/api       # matching engine + honesty guardrails
+npm test -w @copilot/api       # unit tests
+npm run test:e2e -w @copilot/api  # against a running API with JOB_SOURCES_MODE=mock
 npm run typecheck
 ```
 
 ## Troubleshooting
 | Symptom | Fix |
 |---|---|
-| Resume stuck in "Parsing…" | Worker not running, or no AI key configured (check worker logs) |
-| `No AI provider is configured` | Set at least one of `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` |
+| Resume stuck in "Parsing…" | Background jobs are not running: set `RUN_WORKER=true`, or start the worker |
 | Match semantic component is 0 | Embeddings need `OPENAI_API_KEY`; scoring still works without it |
 | URL import says sign-in required | Paste the JD text along with the URL |
 | `402 Monthly AI quota reached` | Raise `FREE_PLAN_MONTHLY_AI_CALLS` or set the user's plan to `PRO` |

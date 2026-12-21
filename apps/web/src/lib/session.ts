@@ -1,6 +1,8 @@
 'use client';
 
 import { signOut, useSession } from 'next-auth/react';
+import { useSyncExternalStore } from 'react';
+import { clearFilters } from './saved-filters';
 
 /**
  * Two editions, chosen at build time:
@@ -24,30 +26,41 @@ function useRealSession(): AppSession {
     token: data?.accessToken,
     ready: status === 'authenticated',
     user: data?.user ? { name: data.user.name, email: data.user.email, plan: data.user.plan ?? 'FREE' } : null,
-    signOut: () => void signOut({ callbackUrl: '/' }),
+    signOut: () => {
+      clearFilters();
+      void signOut({ callbackUrl: '/' });
+    },
   };
 }
 
-function readLocalUser(): { name: string | null; email: string | null } {
+/** "name\nemail" of the active resume. A string, so React can tell when it has not changed. */
+function readLocalUser(): string {
   try {
     const s = JSON.parse(window.localStorage.getItem('job-copilot-local-v3') ?? 'null');
     const r = s?.resumes?.find((x: { id: string }) => x.id === s.activeResumeId) ?? s?.resumes?.[0];
-    return { name: r?.parsed?.fullName ?? null, email: r?.parsed?.email ?? null };
+    return `${r?.parsed?.fullName ?? ''}\n${r?.parsed?.email ?? ''}`;
   } catch {
-    return { name: null, email: null };
+    return '\n';
   }
 }
+const onOtherTab = (changed: () => void) => {
+  window.addEventListener('storage', changed);
+  return () => window.removeEventListener('storage', changed);
+};
 
 function useLocalSession(): AppSession {
-  const u = typeof window === 'undefined' ? { name: null, email: null } : readLocalUser();
+  // The prerendered page cannot know the name, so the first paint must match it and fill the name in afterwards.
+  const [name, email] = useSyncExternalStore(onOtherTab, readLocalUser, () => '\n').split('\n');
   return {
     token: 'local',
     ready: true,
-    user: { name: u.name ?? 'Your workspace', email: u.email ?? 'Stored only in this browser', plan: 'LOCAL' },
+    user: { name: name || 'Your workspace', email: email || 'Stored only in this browser', plan: 'LOCAL' },
     signOut: async () => {
-      if (!window.confirm('Remove your resume, saved jobs, applications and documents from this browser?')) return;
       const { resetLocalData } = await import('./local/backend');
+      const { setAiKey } = await import('./local/ai');
       resetLocalData();
+      setAiKey(null);
+      clearFilters();
       window.location.href = `${BASE_PATH}/`;
     },
   };

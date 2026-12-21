@@ -25,12 +25,20 @@ export async function apiFetch<T>(path: string, token: string | undefined, init:
       ...(token ? { authorization: `Bearer ${token}` } : {}),
       ...(init.headers ?? {}),
     },
+  }).catch(() => {
+    throw new ApiError(0, 'Can’t reach the server. Check your connection and try again.');
   });
+  // Signed out elsewhere, password changed, or account deleted: the session is over.
+  if (res.status === 401 && token) {
+    const { signOut } = await import('next-auth/react');
+    void signOut({ callbackUrl: '/login' });
+    throw new ApiError(401, 'Your session has ended. Sign in again.');
+  }
   if (res.status === 204) return undefined as T;
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
     const msg = Array.isArray(body?.errors) ? body.errors.map((e: { message: string }) => e.message).join(', ') : body?.message;
-    throw new ApiError(res.status, msg || `Request failed (${res.status})`);
+    throw new ApiError(res.status, (res.status === 429 && !/quota|limit/i.test(String(msg)) ? 'You’re doing that a lot. Wait a little and try again.' : msg) || `Request failed (${res.status})`);
   }
   return body as T;
 }
@@ -42,8 +50,9 @@ export function useApi() {
 }
 
 export function useToken() {
-  const { token, ready } = useAppSession();
-  return { token, ready };
+  const { token, ready, user } = useAppSession();
+  // Whose data this browser keeps: the signed-in person, or "local" in the browser edition.
+  return { token, ready, owner: LOCAL_MODE ? 'local' : (user?.email ?? '') };
 }
 
 /** Triggers a browser download for a presigned (or blob) URL. */

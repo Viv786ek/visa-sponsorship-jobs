@@ -90,6 +90,8 @@ function parseLinkedInExperience(exp: string[]): ParsedResume['experience'] {
   return roles.map(({ start: _s, bodyFrom: _b, ...r }) => ({ ...r, skills: extractKnownSkills(`${r.title} ${r.bullets.join(' ')}`) }));
 }
 
+/** Commas, bullets and slashes separate skills, except inside names that contain a slash themselves. */
+const SKILL_SEPARATOR = /[,|•·;]|(?<!\b(?:CI|TCP|PL|A|UI|I|OS))\/|(?<=\bUI)\/(?!UX\b)|(?<=\bOS)\/(?!2\b)/i;
 const MONTHS = 'jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec|january|february|march|april|june|july|august|september|october|november|december';
 const DATE = `(?:(?:${MONTHS})[a-z]*\\.?\\s*['’]?\\d{2,4}|\\d{1,2}[/.-]\\d{2,4}|\\d{4})`;
 const RANGE = new RegExp(`(${DATE})\\s*(?:-|–|—|to|until)\\s*(${DATE}|present|current|now|till date|today|ongoing)`, 'i');
@@ -210,7 +212,10 @@ export function parseResumeText(raw: string): ParsedResume {
       title = title || fromPrev.title || fromPrev.company;
       company = company || (fromPrev.title ? fromPrev.company : '') || '';
       const last = experience[experience.length - 1];
-      if (last && last.bullets[last.bullets.length - 1] === prev) last.bullets.pop();
+      // That line was first read as the end of the previous role's text: take it back out.
+      const tail = last?.bullets[last.bullets.length - 1];
+      if (tail === prev.trim()) last.bullets.pop();
+      else if (tail?.endsWith(` ${prev.trim()}`)) last.bullets[last.bullets.length - 1] = tail.slice(0, -prev.trim().length - 1);
     }
     const end = toYm(m[2]);
     experience.push({
@@ -282,7 +287,7 @@ export function parseResumeText(raw: string): ParsedResume {
 
   // ---------- Skills: the resume's own list plus taxonomy matches anywhere ----------
   const listed = sections.skills
-    .flatMap((l) => l.replace(BULLET, '').replace(/^[^:]{1,40}:\s*/, '').split(/[,|•·;/]/))
+    .flatMap((l) => l.replace(BULLET, '').replace(/^[^:]{1,40}:\s*/, '').split(SKILL_SEPARATOR))
     .map((s) => s.replace(/\(.*?\)/g, '').trim())
     .filter((s) => s.length > 1 && s.length < 40 && s.split(' ').length <= 4);
   const skills = normalizeSkills([...listed, ...extractKnownSkills(text)]);
