@@ -2,7 +2,7 @@
 
 ## Prerequisites
 - Node.js 20+ and npm 10+
-- Docker Desktop (for Postgres, Redis, MinIO, n8n)
+- Docker Desktop (for Postgres, Redis, file storage, n8n)
 - An AI key is optional. Without one, parsing and documents use the built-in rules
 
 ## 1. Install
@@ -17,7 +17,7 @@ npm run build -w @copilot/shared
 ```bash
 npm run infra:up
 ```
-Postgres :5432 · Redis :6379 · MinIO :9000 (console :9001, bucket `job-copilot` auto-created) · n8n :5678
+Postgres :5432 · Redis :6379 · File storage :9000 (S3 API, bucket `job-copilot` auto-created) · n8n :5678
 
 ## 3. Configure env
 ```bash
