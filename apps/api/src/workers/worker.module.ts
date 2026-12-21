@@ -34,8 +34,9 @@ export class ProcessorsModule implements OnApplicationBootstrap {
     await this.queue.registerSchedules();
     this.logger.log('Background schedules registered');
     // A new installation would otherwise show no jobs until the next scheduled run, up to six hours away.
-    if (!(await this.prisma.job.findFirst({ select: { id: true } }))) {
-      this.logger.log('No jobs stored yet, collecting now');
+    // An imported feed is checked at every start, because a sleeping host misses its schedule.
+    if (this.config.get('JOB_FEED_URL') || !(await this.prisma.job.findFirst({ select: { id: true } }))) {
+      this.logger.log('Collecting jobs now');
       await this.queue.harvestAll();
     }
     const users = () => this.prisma.candidateProfile.findMany({ where: { activeResumeId: { not: null } }, select: { userId: true } }).then((r) => r.map((p) => p.userId));
