@@ -148,9 +148,9 @@ Verified Nov 2026; terms change, so re-check before launch.
 | Ollama / LM Studio | Local LLM | Free, your hardware | No | Model-licence dependent (Llama, Qwen, Mistral) | Medium | ✅ server (`OPENAI_COMPAT_*`) |
 | GitHub Pages | Static hosting | 1 GB site, 100 GB/month soft | No | **Not allowed for commercial SaaS** | Done | ✅ current host (portfolio) |
 | Cloudflare Pages | Static hosting | Free plan | No | Allowed | Low | Phase 2 |
-| Render Postgres | DB | Paid plan | Yes | Allowed | Low | Server edition |
+| Neon Postgres | DB | Free plan | Yes | Allowed | Low | Server edition |
 | Upstash Redis | Cache/queue | Free plan | Yes | Allowed | Low | Server edition |
-| Cloudflare R2 | Storage | Free 10 GB | Yes | Allowed | Low | Server edition |
+| Cloudflare R2 | Storage | Free 10 GB | Yes | Allowed | Low | Optional; files are kept in Postgres without it |
 
 **Not used, by design:** LinkedIn (no public job or profile read API; scraping prohibited), Wellfound (no API; bot-protected), Indeed (publisher API closed), paid aggregators (SerpAPI, JSearch/RapidAPI, Proxycurl).
 

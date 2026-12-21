@@ -111,7 +111,7 @@ Not integrated, by design: **LinkedIn, Indeed, Glassdoor, Wellfound, Naukri, Bay
 | Target | Status |
 |---|---|
 | GitHub Pages (local edition) | Deployed by `pages.yml`; refreshes every 6 h |
-| Render: web, API, Postgres, Redis (server edition) | Ready; requires an account, a domain and secrets (`render.yaml`) |
+| Render and Neon, free plans (server edition) | Ready; requires two free accounts (`render.yaml`) |
 
 ## 13. Credentials still required (all free)
 

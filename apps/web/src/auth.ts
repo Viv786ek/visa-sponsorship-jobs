@@ -63,7 +63,8 @@ async function apiPost<T>(path: string, body: unknown, clientIp?: string): Promi
     },
     body: JSON.stringify(body),
     cache: 'no-store',
-    signal: AbortSignal.timeout(15_000),
+    // A sleeping free host takes about a minute to answer its first request.
+    signal: AbortSignal.timeout(100_000),
   });
   if (!res.ok) throw new ApiFailure(res.status, path);
   return res.json() as Promise<T>;

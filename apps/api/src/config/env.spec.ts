@@ -14,10 +14,11 @@ const ok = {
 
 describe('production configuration', () => {
   it('accepts a complete one', () => expect(validateEnv(ok).NODE_ENV).toBe('production'));
+  it('needs no storage account', () => expect(validateEnv({ ...ok, S3_ACCESS_KEY_ID: '', S3_SECRET_ACCESS_KEY: '' }).NODE_ENV).toBe('production'));
   it.each([
     ['example secrets', { JWT_SECRET: 'change-me-to-a-long-random-string-at-least-32-chars' }, /JWT_SECRET/],
     ['a localhost site address', { APP_URL: 'http://localhost:3000' }, /APP_URL/],
-    ['missing file storage', { S3_ACCESS_KEY_ID: '' }, /S3_ACCESS_KEY_ID/],
+    ['half of the storage keys', { S3_ACCESS_KEY_ID: '' }, /S3_ACCESS_KEY_ID/],
     ['made-up jobs', { JOB_SOURCES_MODE: 'mock' }, /JOB_SOURCES_MODE/],
   ])('refuses to start with %s', (_n, bad, message) => expect(() => validateEnv({ ...ok, ...bad })).toThrow(message));
 });

@@ -32,6 +32,7 @@ import {
 import { createHash } from 'crypto';
 import { readFile } from 'fs/promises';
 import { dirname, join } from 'path';
+import { feedRecords } from './feed';
 import { CacheService } from '../../core/cache.service';
 import { PrismaService } from '../../core/prisma.service';
 import { AiService } from '../ai/ai.service';
@@ -100,7 +101,8 @@ export class JobsService implements OnApplicationBootstrap {
 
   /** Official UK/NL sponsor registers, refreshed at most daily per process. */
   private async sponsorRegisters(): Promise<SponsorRegisters | null> {
-    if (process.env.JOB_SOURCES_MODE === 'mock') return null;
+    // Imported jobs already carry their register evidence, and the registers are too large for a small host.
+    if (process.env.JOB_SOURCES_MODE === 'mock' || process.env.JOB_FEED_URL) return null;
     if (this.registers && Date.now() - this.registers.at < 86_400_000) return this.registers.value;
     this.loadingRegisters ??= loadSponsorRegisters((m) => this.logger.warn(m))
       .then((value) => {
@@ -268,6 +270,7 @@ export class JobsService implements OnApplicationBootstrap {
 
   /** Global discovery run: every company board + every enabled feed. Scheduled by the worker. */
   async harvestAll() {
+    if (process.env.JOB_FEED_URL) return this.importFeed(process.env.JOB_FEED_URL);
     const startedAt = new Date();
     await this.ensureCompanies();
     const companies = await this.prisma.company.findMany({ where: { atsType: { not: null }, atsBoardId: { not: null } } });
@@ -275,10 +278,64 @@ export class JobsService implements OnApplicationBootstrap {
     const result = await harvest({ boards, registers: await this.sponsorRegisters(), log: (m) => this.logger.log(m) });
     const { created, updated } = await this.ingest(result.jobs);
 
-    // Company boards list every open role, so a role missing for two days is closed. Feeds only carry
-    // their newest postings, so those expire by age instead.
+    const closed = await this.closeMissing();
+
+    const perCompany = new Map<string, number>();
+    for (const j of result.jobs) perCompany.set(j.company, (perCompany.get(j.company) ?? 0) + 1);
+    for (let i = 0; i < companies.length; i += 200) {
+      await this.prisma.$transaction(
+        companies.slice(i, i + 200).map((c) => this.prisma.company.update({ where: { id: c.id }, data: { lastFetchedAt: new Date(), openJobs: perCompany.get(c.name) ?? 0 } })),
+      );
+    }
+    await this.matchCreated(created.length, startedAt);
+    return { stats: result.stats, created: created.length, updated, closed, total: result.jobs.length };
+  }
+
+  /**
+   * Imports the job data that the GitHub workflow collects and publishes. Records are streamed in small
+   * batches so memory stays flat, and a version already imported is not downloaded again.
+   */
+  async importFeed(base: string) {
+    const startedAt = new Date();
+    const url = base.replace(/\/+$/, '');
+    const res = await fetch(`${url}/meta.json`, { cache: 'no-store', signal: AbortSignal.timeout(30_000) });
+    if (!res.ok) throw new Error(`Job feed answered ${res.status}`);
+    const version = String(((await res.json()) as { generatedAt: string }).generatedAt);
+    if ((await this.cache.getJson<string>('jobs:feed-version')) === version) return { version, unchanged: true };
+
+    const sum = { created: 0, updated: 0, skipped: 0 };
+    const store = async (batch: EnrichedJob[]) => {
+      const r = await this.ingest(batch);
+      sum.created += r.created.length;
+      sum.updated += r.updated;
+      sum.skipped += r.skipped;
+    };
+    let batch: EnrichedJob[] = [];
+    for await (const job of feedRecords<EnrichedJob>(`${url}/feed.ndjson.gz`)) {
+      batch.push(job);
+      if (batch.length === 250) {
+        await store(batch);
+        batch = [];
+      }
+    }
+    if (batch.length) await store(batch);
+    if (!sum.created && !sum.updated) throw new Error('Job feed held no usable jobs');
+
+    const closed = await this.closeMissing();
+    await this.matchCreated(sum.created, startedAt);
+    await this.cache.setJson('jobs:feed-version', version, 30 * 86_400);
+    await this.cache.del('jobs:countries', 'jobs:sources');
+    this.logger.log(`Job feed ${version}: ${sum.created} new, ${sum.updated} known, ${closed} closed`);
+    return { version, ...sum, closed };
+  }
+
+  /**
+   * Company boards list every open role, so a role missing for two days is closed. Feeds only carry
+   * their newest postings, so those expire by age instead.
+   */
+  private async closeMissing(): Promise<number> {
     const day = 86_400_000;
-    const closed = await this.prisma.job.updateMany({
+    const { count } = await this.prisma.job.updateMany({
       where: {
         isActive: true,
         ownerId: null,
@@ -289,17 +346,19 @@ export class JobsService implements OnApplicationBootstrap {
       },
       data: { isActive: false },
     });
+    if (count) await this.cache.del('jobs:countries', 'jobs:sources');
+    return count;
+  }
 
-    const perCompany = new Map<string, number>();
-    for (const j of result.jobs) perCompany.set(j.company, (perCompany.get(j.company) ?? 0) + 1);
-    for (let i = 0; i < companies.length; i += 200) {
-      await this.prisma.$transaction(
-        companies.slice(i, i + 200).map((c) => this.prisma.company.update({ where: { id: c.id }, data: { lastFetchedAt: new Date(), openJobs: perCompany.get(c.name) ?? 0 } })),
-      );
+  /** New jobs reach every profile. A first import is too many to hold at once, so users are re-scored page by page. */
+  private async matchCreated(count: number, since: Date) {
+    if (!count) return;
+    if (count <= 3000) {
+      await this.queue.matchNewJobs(since);
+      return;
     }
-    if (closed.count) await this.cache.del('jobs:countries', 'jobs:sources');
-    if (created.length) await this.queue.matchNewJobs(startedAt);
-    return { stats: result.stats, created: created.length, updated, closed: closed.count, total: result.jobs.length };
+    const profiles = await this.prisma.candidateProfile.findMany({ where: { activeResumeId: { not: null } }, select: { userId: true } });
+    for (const { userId } of profiles) await this.queue.rematchUser(userId);
   }
 
   /** First run on an empty database: load the verified board list that ships with the connectors package. */

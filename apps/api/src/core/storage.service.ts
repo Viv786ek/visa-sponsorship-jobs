@@ -7,18 +7,28 @@ import {
   S3Client,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { AppConfig } from '../config/config.service';
+import { fileToken } from './file-token';
+import { PrismaService } from './prisma.service';
 
-/** S3-compatible object storage (AWS S3, Cloudflare R2, Backblaze B2, MinIO). */
+/**
+ * Private files: S3-compatible storage (AWS S3, Cloudflare R2, Backblaze B2) when keys are set, otherwise
+ * the database, so a free deployment needs no storage account. Uploads are small and capped, which keeps
+ * the database option reasonable until there are thousands of users.
+ */
 @Injectable()
 export class StorageService {
-  private readonly s3: S3Client;
+  private readonly s3?: S3Client;
   private readonly bucket: string;
 
-  constructor(config: AppConfig) {
+  constructor(
+    private readonly config: AppConfig,
+    private readonly prisma: PrismaService,
+  ) {
     this.bucket = config.get('S3_BUCKET');
+    if (!config.get('S3_ACCESS_KEY_ID')) return;
     this.s3 = new S3Client({
       region: config.get('S3_REGION'),
       endpoint: config.get('S3_ENDPOINT') || undefined,
@@ -36,6 +46,10 @@ export class StorageService {
   }
 
   async put(key: string, body: Buffer, contentType: string): Promise<void> {
+    if (!this.s3) {
+      await this.prisma.storedFile.create({ data: { key, contentType, data: body } });
+      return;
+    }
     await this.s3.send(
       new PutObjectCommand({
         Bucket: this.bucket,
@@ -48,12 +62,14 @@ export class StorageService {
   }
 
   async getBuffer(key: string): Promise<Buffer> {
+    if (!this.s3) return (await this.stored(key)).data;
     const res = await this.s3.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }));
     const bytes = await res.Body!.transformToByteArray();
     return Buffer.from(bytes);
   }
 
   async signedDownloadUrl(key: string, fileName: string, expiresIn = 300): Promise<string> {
+    if (!this.s3) return `${this.config.apiUrl}/api/v1/files/${fileToken(key, fileName, expiresIn, this.config.get('JWT_SECRET'))}`;
     return getSignedUrl(
       this.s3,
       new GetObjectCommand({
@@ -65,8 +81,16 @@ export class StorageService {
     );
   }
 
+  /** A file kept in the database. */
+  async stored(key: string): Promise<{ data: Buffer; contentType: string }> {
+    const file = await this.prisma.storedFile.findUnique({ where: { key } });
+    if (!file) throw new NotFoundException('File not found');
+    return { data: Buffer.from(file.data), contentType: file.contentType };
+  }
+
   /** Removes every file belonging to a user. Throws on failure so account deletion never silently leaves files behind. */
   async deleteUserFiles(userId: string): Promise<number> {
+    if (!this.s3) return (await this.prisma.storedFile.deleteMany({ where: { key: { startsWith: `users/${userId}/` } } })).count;
     let deleted = 0;
     for (;;) {
       const page = await this.s3.send(new ListObjectsV2Command({ Bucket: this.bucket, Prefix: `users/${userId}/` }));
@@ -79,6 +103,10 @@ export class StorageService {
   }
 
   async delete(key: string): Promise<void> {
+    if (!this.s3) {
+      await this.prisma.storedFile.deleteMany({ where: { key } });
+      return;
+    }
     await this.s3.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key }));
   }
 }

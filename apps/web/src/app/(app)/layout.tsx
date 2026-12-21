@@ -3,6 +3,7 @@ import { NotificationBell } from '@/components/app/notifications';
 import { Sidebar } from '@/components/app/sidebar';
 import { ThemeToggle } from '@/components/app/theme-toggle';
 import { VerifyEmailBanner } from '@/components/app/verify-email-banner';
+import { WakeNotice } from '@/components/app/wake-notice';
 
 // Each screen's layout.tsx names its browser tab.
 export const metadata = { title: { template: '%s · Job Copilot', default: 'Job Copilot' } };
@@ -27,6 +28,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               <NotificationBell />
             </div>
           </div>
+          <WakeNotice />
           <VerifyEmailBanner />
           {children}
         </div>

@@ -1,4 +1,4 @@
-// VP AI Job Copilot — PostgreSQL schema (Neon-compatible)
+// VP AI Job Copilot — PostgreSQL schema (works on any host, including Neon)
 generator client {
   provider        = "prisma-client-js"
   previewFeatures = ["omitApi"]
@@ -157,6 +157,14 @@ model Resume {
   documents    GeneratedDocument[]
 
   @@index([userId, createdAt])
+}
+
+/// Uploaded and generated files when no S3 storage is configured. Keys start with users/<userId>/.
+model StoredFile {
+  key         String   @id
+  contentType String
+  data        Bytes
+  createdAt   DateTime @default(now())
 }
 
 // ============================== Jobs ==============================
