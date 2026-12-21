@@ -11,6 +11,8 @@ import { JwtService } from '@nestjs/jwt';
 import { timingSafeEqual } from 'crypto';
 import type { Request } from 'express';
 import { AppConfig } from '../config/config.service';
+import { CacheService } from '../core/cache.service';
+import { PrismaService } from '../core/prisma.service';
 
 export interface AuthUser {
   id: string;
@@ -31,7 +33,9 @@ export const CurrentUser = createParamDecorator((_: unknown, ctx: ExecutionConte
   return req.user;
 });
 
-function safeEqual(a: string, b: string): boolean {
+export const sessionKey = (userId: string) => `sess:${userId}`;
+
+export function safeEqual(a: string, b: string): boolean {
   const ab = Buffer.from(a);
   const bb = Buffer.from(b);
   return ab.length === bb.length && timingSafeEqual(ab, bb);
@@ -44,7 +48,16 @@ export class AuthGuard implements CanActivate {
     private readonly reflector: Reflector,
     private readonly jwt: JwtService,
     private readonly config: AppConfig,
+    private readonly prisma: PrismaService,
+    private readonly cache: CacheService,
   ) {}
+
+  /** Role, plan and revocation come from the database (cached for a minute), never from a week-old token. */
+  private current(userId: string) {
+    return this.cache.wrap(sessionKey(userId), 60, () =>
+      this.prisma.user.findUnique({ where: { id: userId }, select: { email: true, role: true, plan: true, sessionVersion: true } }),
+    );
+  }
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
     const targets = [ctx.getHandler(), ctx.getClass()];
@@ -61,12 +74,15 @@ export class AuthGuard implements CanActivate {
     const header = req.headers.authorization ?? '';
     const [scheme, token] = header.split(' ');
     if (scheme !== 'Bearer' || !token) throw new UnauthorizedException();
+    let payload: { sub: string; sv?: number };
     try {
-      const payload = await this.jwt.verifyAsync<{ sub: string; email: string; role: AuthUser['role']; plan: AuthUser['plan'] }>(token);
-      req.user = { id: payload.sub, email: payload.email, role: payload.role, plan: payload.plan };
-      return true;
+      payload = await this.jwt.verifyAsync(token);
     } catch {
       throw new UnauthorizedException('Invalid or expired token');
     }
+    const user = await this.current(payload.sub);
+    if (!user || user.sessionVersion !== (payload.sv ?? 0)) throw new UnauthorizedException('Your session has ended. Please sign in again.');
+    req.user = { id: payload.sub, email: user.email, role: user.role, plan: user.plan };
+    return true;
   }
 }

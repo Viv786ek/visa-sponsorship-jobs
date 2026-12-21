@@ -43,6 +43,10 @@ export class NotificationsService {
     });
   }
 
+  unreadCount(userId: string) {
+    return this.prisma.notification.count({ where: { userId, readAt: null } });
+  }
+
   markRead(userId: string, id: string | 'all') {
     return this.prisma.notification.updateMany({
       where: { userId, ...(id === 'all' ? {} : { id }), readAt: null },
@@ -60,6 +64,11 @@ export class NotificationsController {
   @Get()
   list(@CurrentUser() u: AuthUser, @Query('unread') unread?: string) {
     return this.svc.list(u.id, unread === 'true');
+  }
+
+  @Get('unread-count')
+  async unread(@CurrentUser() u: AuthUser) {
+    return { count: await this.svc.unreadCount(u.id) };
   }
 
   @HttpCode(204)

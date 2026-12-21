@@ -1,7 +1,9 @@
 import { BullModule, InjectQueue } from '@nestjs/bullmq';
 import { Global, Injectable, Module } from '@nestjs/common';
 import type { JobsOptions, Queue } from 'bullmq';
+import { randomUUID } from 'crypto';
 import { AppConfig } from '../../config/config.service';
+import { CacheService } from '../../core/cache.service';
 import { JOBS, QUEUES } from './queue.constants';
 
 const DEFAULT_JOB_OPTS: JobsOptions = {
@@ -11,6 +13,8 @@ const DEFAULT_JOB_OPTS: JobsOptions = {
   removeOnFail: { age: 60 * 60 * 24 * 7 },
 };
 
+const rematchKey = (userId: string) => `rematch:${userId}`;
+
 /** Producer facade so feature modules never touch BullMQ directly. */
 @Injectable()
 export class QueueService {
@@ -19,6 +23,7 @@ export class QueueService {
     @InjectQueue(QUEUES.JOBS) private readonly jobs: Queue,
     @InjectQueue(QUEUES.PIPELINE) private readonly pipeline: Queue,
     @InjectQueue(QUEUES.NOTIFICATIONS) private readonly notifications: Queue,
+    private readonly cache: CacheService,
   ) {}
 
   parseResume(resumeId: string) {
@@ -31,8 +36,41 @@ export class QueueService {
     return this.jobs.add(JOBS.SEARCH_FOR_USER, { userId }, { ...DEFAULT_JOB_OPTS, jobId: `search-${userId}-${bucket}` });
   }
 
-  analyzeJob(jobId: string, opts: { forUserId?: string } = {}) {
-    return this.pipeline.add(JOBS.ANALYZE_JOB, { jobId, ...opts }, { ...DEFAULT_JOB_OPTS, jobId: `analyze-${jobId}-${opts.forUserId ?? 'all'}` });
+  /**
+   * Re-scores a user after their profile or preferences change. Every call supersedes earlier pending
+   * ones, so rapid edits cause one run with the latest data. `rematchPending` tells the UI to wait.
+   */
+  async rematchUser(userId: string) {
+    const token = randomUUID();
+    await this.cache.client.set(rematchKey(userId), token, 'EX', 900);
+    return this.pipeline.add(JOBS.REMATCH_USER, { userId, token }, { ...DEFAULT_JOB_OPTS, jobId: `rematch-${userId}-${token}` });
+  }
+
+  /** Re-scores every user once after the scoring rules change. Returns how many were queued. */
+  async rematchAllOnNewRules(version: number, userIds: () => Promise<string[]>): Promise<number> {
+    if ((await this.cache.client.get('match:scoring-version')) === String(version)) return 0;
+    const ids = await userIds();
+    for (const id of ids) await this.rematchUser(id);
+    await this.cache.client.set('match:scoring-version', String(version));
+    return ids.length;
+  }
+
+  rematchPending(userId: string): Promise<boolean> {
+    return this.cache.client.exists(rematchKey(userId)).then((n) => n === 1);
+  }
+
+  async rematchSuperseded(userId: string, token: string): Promise<boolean> {
+    const current = await this.cache.client.get(rematchKey(userId));
+    return current !== null && current !== token;
+  }
+
+  /** Clears the pending marker only if no newer request arrived while this one ran. */
+  async rematchDone(userId: string, token: string) {
+    await this.cache.client.eval("if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0", 1, rematchKey(userId), token);
+  }
+
+  matchNewJobs(since: Date) {
+    return this.pipeline.add(JOBS.MATCH_NEW_JOBS, { since: since.toISOString() }, { ...DEFAULT_JOB_OPTS, jobId: `match-new-${since.getTime()}` });
   }
 
   autoDocs(userId: string, jobId: string) {
@@ -44,15 +82,13 @@ export class QueueService {
     return this.jobs.add(JOBS.HARVEST_ALL, {}, { ...DEFAULT_JOB_OPTS, attempts: 1, jobId: `harvest-${bucket}` });
   }
 
-  digest(userId: string) {
-    return this.notifications.add(JOBS.DAILY_DIGEST, { userId }, DEFAULT_JOB_OPTS);
-  }
-
   /** Repeatable schedules; registered once by the worker process. */
   async registerSchedules() {
     await this.jobs.upsertJobScheduler('job-harvest', { pattern: '15 */6 * * *' }, { name: JOBS.HARVEST_ALL });
     await this.jobs.upsertJobScheduler('job-sweep', { pattern: '0 */4 * * *' }, { name: JOBS.SCHEDULED_SWEEP });
     await this.notifications.upsertJobScheduler('follow-ups', { pattern: '0 9 * * *', tz: 'Asia/Kolkata' }, { name: JOBS.FOLLOW_UP_SWEEP });
+    await this.notifications.upsertJobScheduler('digests', { pattern: '30 * * * *' }, { name: JOBS.DIGEST_SWEEP });
+    await this.notifications.upsertJobScheduler('interview-reminders', { pattern: '*/15 * * * *' }, { name: JOBS.INTERVIEW_REMINDERS });
   }
 }
 
@@ -68,7 +104,7 @@ export class QueueService {
             host: url.hostname,
             port: Number(url.port || 6379),
             username: url.username || undefined,
-            password: url.password || undefined,
+            password: url.password ? decodeURIComponent(url.password) : undefined,
             tls: url.protocol === 'rediss:' ? {} : undefined,
             maxRetriesPerRequest: null,
           },

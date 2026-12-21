@@ -34,7 +34,7 @@ export class DocumentsService {
   ) {}
 
   private async context(userId: string, jobId: string, resumeId?: string) {
-    const job = await this.jobs.ensureAnalysis(jobId);
+    const job = await this.jobs.ensureAnalysis(userId, jobId);
     const analysis: JdAnalysis = JdAnalysisSchema.parse(job.analysis);
     const resume = await this.resumes.parsedForUser(userId, resumeId);
     return { job, analysis, resume };
@@ -153,11 +153,10 @@ export class DocumentsService {
    */
   async applyKit(userId: string, jobId: string) {
     const [job, user, prefs] = await Promise.all([
-      this.prisma.job.findUnique({ where: { id: jobId } }),
+      this.jobs.visibleJob(userId, jobId),
       this.prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { name: true, email: true } }),
       this.prisma.jobPreference.findUnique({ where: { userId } }),
     ]);
-    if (!job) throw new NotFoundException('Job not found');
     const { parsed } = await this.resumes.parsedForUser(userId);
     const docs = await this.prisma.generatedDocument.findMany({
       where: { userId, jobId, type: { in: ['TAILORED_RESUME', 'COVER_LETTER'] } },
@@ -228,7 +227,8 @@ export class DocumentsService {
   /** User edits are saved as-is (they own their words); resume edits are re-validated for shape. */
   async update(userId: string, id: string, content: unknown) {
     const doc = await this.get(userId, id);
-    if (doc.type === 'TAILORED_RESUME') TailoredResumeSchema.parse(content);
+    const schema = { TAILORED_RESUME: TailoredResumeSchema, COVER_LETTER: CoverLetterSchema, RECRUITER_EMAIL: OutreachSchema, INTERVIEW_PREP: InterviewPrepSchema }[doc.type as string];
+    if (schema && !schema.safeParse(content).success) throw new BadRequestException('That edit is missing required sections');
     return this.prisma.generatedDocument.update({ where: { id }, data: { content: json(content), storageKey: null } });
   }
 
@@ -257,14 +257,14 @@ export class DocumentsService {
    * Idempotent per (user, job).
    */
   async createApplicationDraft(userId: string, jobId: string) {
-    const existing = await this.prisma.application.findFirst({ where: { userId, jobId } });
-    if (existing) return existing;
-    const job = await this.prisma.job.findUniqueOrThrow({ where: { id: jobId } });
+    const existing = await this.prisma.application.findFirst({ where: { userId, jobId }, include: { _count: { select: { documents: true } } } });
+    if (existing?._count.documents) return existing;
+    const job = await this.jobs.visibleJob(userId, jobId);
     const match = await this.prisma.jobMatch.findUnique({ where: { userId_jobId: { userId, jobId } } });
-    const app = await this.prisma.application.create({
+    const app = existing ?? await this.prisma.application.create({
       data: {
         userId, jobId, company: job.companyName, role: job.title, source: job.source, jobUrl: job.url,
-        status: 'DRAFT', matchScore: match?.score,
+        status: 'DRAFT', matchScore: match?.score || undefined,
         events: { create: { type: 'CREATED', toStatus: 'DRAFT', message: 'Draft created automatically from a high-match job' } },
       },
     });

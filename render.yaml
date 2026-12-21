@@ -1,40 +1,118 @@
-# Render Blueprint: API (web service) + background worker + managed Redis.
-# Postgres is Neon (set DATABASE_URL / DIRECT_DATABASE_URL as secrets).
+# Render Blueprint: the whole product in one project. Web app, API with background jobs, Postgres and Redis.
+#
+# New → Blueprint → pick this repository. Render creates everything below, generates the secrets,
+# and asks for the values marked `sync: false`. docs/DEPLOYMENT.md says what to enter.
+#
+# Pushes to main deploy on their own once the GitHub checks have passed.
+#
+# Growing: set RUN_WORKER to 'false' on the API and uncomment the worker, so scoring and job
+# collection get their own machine. Nothing else changes.
+
+envVarGroups:
+  - name: job-copilot-shared
+    envVars:
+      # Proves to the API that a sign-in request comes from our own web app.
+      - key: INTERNAL_API_KEY
+        generateValue: true
+      # Visitor → Cloudflare → two Render proxies. Sign-in limits count per visitor with this number.
+      - key: TRUST_PROXY
+        value: '3'
+
+databases:
+  - name: job-copilot-db
+    plan: 0.5c-1g
+    region: frankfurt
+    postgresMajorVersion: '16'
+    databaseName: copilot
+    ipAllowList: [] # reachable only from the services below
+
 services:
+  - type: web
+    name: job-copilot-web
+    runtime: node
+    plan: 0.5c-512mb
+    region: frankfurt
+    buildCommand: npm ci --include=dev && npm run build -w @copilot/web
+    startCommand: npm run start:render -w @copilot/web
+    healthCheckPath: /login
+    autoDeployTrigger: checksPass
+    envVars:
+      - key: NODE_VERSION
+        value: '22'
+      - key: NODE_ENV
+        value: production
+      - key: AUTH_SECRET
+        generateValue: true
+      # The web server talks to the API over Render's private network.
+      - key: API_HOSTPORT
+        fromService: { type: web, name: job-copilot-api, property: hostport }
+      # The next four are built into the pages: after changing one, deploy the web app again.
+      - key: NEXT_PUBLIC_SITE_URL # https://www.example.com
+        sync: false
+      - key: NEXT_PUBLIC_API_URL # https://api.example.com
+        sync: false
+      - key: NEXT_PUBLIC_CONTACT_EMAIL
+        sync: false
+      - key: NEXT_PUBLIC_AUTH_PROVIDERS # add google,github together with their AUTH_* keys
+        value: ''
+      - fromGroup: job-copilot-shared
+
   - type: web
     name: job-copilot-api
     runtime: docker
-    dockerfilePath: apps/api/Dockerfile
+    plan: 1c-2g
+    region: frankfurt
+    dockerfilePath: apps/api/Dockerfile # applies database migrations, then starts
     dockerContext: .
     healthCheckPath: /health
-    autoDeploy: false # deployed by GitHub Actions after migrations
+    autoDeployTrigger: checksPass
     envVars:
       - key: NODE_ENV
         value: production
-      - key: REDIS_URL
-        fromService: { type: redis, name: job-copilot-redis, property: connectionString }
-      - key: ENABLE_SCHEDULER
-        value: 'false'
-      - fromGroup: job-copilot-secrets
-
-  - type: worker
-    name: job-copilot-worker
-    runtime: docker
-    dockerfilePath: apps/api/Dockerfile
-    dockerContext: .
-    dockerCommand: node dist/worker.js
-    autoDeploy: false
-    envVars:
-      - key: NODE_ENV
-        value: production
-      - key: REDIS_URL
-        fromService: { type: redis, name: job-copilot-redis, property: connectionString }
-      - key: ENABLE_SCHEDULER
+      - key: RUN_WORKER
         value: 'true'
-      - fromGroup: job-copilot-secrets
+      - key: JWT_SECRET
+        generateValue: true
+      - key: DATABASE_URL
+        fromDatabase: { name: job-copilot-db, property: connectionString }
+      - key: DIRECT_DATABASE_URL
+        fromDatabase: { name: job-copilot-db, property: connectionString }
+      - key: REDIS_URL
+        fromService: { type: keyvalue, name: job-copilot-redis, property: connectionString }
+      - key: APP_URL # same as NEXT_PUBLIC_SITE_URL
+        sync: false
+      - key: S3_ENDPOINT # https://<account>.r2.cloudflarestorage.com
+        sync: false
+      - key: S3_REGION
+        value: auto
+      - key: S3_BUCKET
+        value: job-copilot
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
+      - key: SMTP_URL # smtps://user:password@smtp.example.com:465
+        sync: false
+      - key: MAIL_FROM # Job Copilot <hello@example.com>
+        sync: false
+      - fromGroup: job-copilot-shared
 
-  - type: redis
+  # - type: worker
+  #   name: job-copilot-worker
+  #   runtime: docker
+  #   plan: 1c-2g
+  #   region: frankfurt
+  #   dockerfilePath: apps/api/Dockerfile
+  #   dockerContext: .
+  #   dockerCommand: node dist/worker.js
+  #   autoDeployTrigger: checksPass
+  #   envVars: repeat the API's list, and read JWT_SECRET from the API:
+  #     - key: JWT_SECRET
+  #       fromService: { type: web, name: job-copilot-api, envVarKey: JWT_SECRET }
+
+  - type: keyvalue
     name: job-copilot-redis
-    plan: starter
-    maxmemoryPolicy: noeviction
+    plan: 256mb
+    region: frankfurt
+    maxmemoryPolicy: noeviction # the job queue must never lose entries
     ipAllowList: []

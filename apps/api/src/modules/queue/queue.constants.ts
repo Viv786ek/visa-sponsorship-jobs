@@ -7,12 +7,13 @@ export const QUEUES = {
 
 export const JOBS = {
   PARSE_RESUME: 'parse-resume',
-  INGEST_SOURCE: 'ingest-source',
   SEARCH_FOR_USER: 'search-for-user',
   SCHEDULED_SWEEP: 'scheduled-sweep',
   HARVEST_ALL: 'harvest-all',
-  ANALYZE_JOB: 'analyze-job',
+  REMATCH_USER: 'rematch-user',
+  MATCH_NEW_JOBS: 'match-new-jobs',
   AUTO_DOCS: 'auto-docs',
-  DAILY_DIGEST: 'daily-digest',
+  DIGEST_SWEEP: 'digest-sweep',
+  INTERVIEW_REMINDERS: 'interview-reminders',
   FOLLOW_UP_SWEEP: 'follow-up-sweep',
 } as const;

@@ -1,10 +1,10 @@
-import { Body, Controller, Get, HttpCode, Module, Param, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Module, Param, Post } from '@nestjs/common';
 import { ApiHeader, ApiTags } from '@nestjs/swagger';
 import { APPLICATION_STATUSES } from '@copilot/shared';
 import { enrichJob, type RawJob, type SourceId } from '@copilot/connectors';
 import { z } from 'zod';
 import { Internal } from '../../common/auth';
-import { ZodPipe } from '../../common/zod.pipe';
+import { HttpUrl, ZodPipe } from '../../common/zod.pipe';
 import { PrismaService } from '../../core/prisma.service';
 import { ApplicationsModule } from '../applications/applications.module';
 import { ApplicationsService } from '../applications/applications.service';
@@ -15,7 +15,7 @@ import { QueueService } from '../queue/queue.module';
 const RawJobSchema = z.object({
   source: z.string().min(2).max(30),
   externalId: z.string().min(1),
-  url: z.string().url(),
+  url: HttpUrl,
   title: z.string().min(1),
   companyName: z.string().min(1),
   location: z.string().nullish(),
@@ -78,7 +78,9 @@ export class InternalController {
       description: j.description,
       postedAt: j.postedAt ? j.postedAt.toISOString() : null,
     }));
+    const startedAt = new Date();
     const r = await this.jobs.ingest(raw.map((j) => enrichJob(j)));
+    if (r.created.length) await this.queue.matchNewJobs(startedAt);
     return { created: r.created.length, updated: r.updated, skipped: r.skipped };
   }
 
@@ -118,20 +120,6 @@ export class InternalController {
   @Post('resumes/:id/parse')
   async parse(@Param('id') id: string) {
     await this.queue.parseResume(id);
-    return { queued: true };
-  }
-
-  @HttpCode(202)
-  @Post('jobs/:id/process')
-  async process(@Param('id') id: string, @Query('userId') userId?: string) {
-    await this.queue.analyzeJob(id, { forUserId: userId });
-    return { queued: true };
-  }
-
-  @HttpCode(202)
-  @Post('career-pages/crawl')
-  async crawl() {
-    await this.queue.harvestAll();
     return { queued: true };
   }
 

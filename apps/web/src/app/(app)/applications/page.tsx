@@ -2,23 +2,33 @@
 
 import { APPLICATION_STATUSES, type ApplicationStatus } from '@copilot/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CalendarPlus, ExternalLink, LayoutGrid, Plus, Table2, Trash2 } from 'lucide-react';
-import { useSearchParams } from 'next/navigation';
-import { Suspense, useState } from 'react';
+import { CalendarClock, ClipboardList, Columns3, List, MailWarning, Plus } from 'lucide-react';
+import Link from 'next/link';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { Suspense, useEffect, useState } from 'react';
 import { toast } from 'sonner';
-import { EmptyState, PageHeader } from '@/components/app/shared';
+import { ApplicationSheet, followUpDue } from '@/components/app/application-sheet';
+import { EmptyState, ErrorState, PageHeader } from '@/components/app/shared';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Input, Label, NativeSelect, Textarea } from '@/components/ui/input';
+import { Card } from '@/components/ui/card';
+import { Input, NativeSelect } from '@/components/ui/input';
+import { Skeleton } from '@/components/ui/progress';
 import { useApi, useToken } from '@/lib/api';
 import type { Application } from '@/lib/types';
-import { formatDate } from '@/lib/utils';
+import { cn, formatDate, formatDateTime, STATUS_LABEL } from '@/lib/utils';
 
-const BOARD: ApplicationStatus[] = ['DRAFT', 'APPLIED', 'SCREENING', 'INTERVIEWING', 'OFFER', 'REJECTED'];
-const TONE: Record<string, 'secondary' | 'default' | 'success' | 'warning' | 'destructive' | 'outline'> = {
-  DRAFT: 'outline', APPLIED: 'default', SCREENING: 'secondary', INTERVIEWING: 'warning', OFFER: 'success', ACCEPTED: 'success',
-  REJECTED: 'destructive', WITHDRAWN: 'outline', GHOSTED: 'outline',
+/** Board columns. Closed statuses share the last one so nothing is ever off the board. */
+const COLUMNS: Array<{ key: ApplicationStatus; label: string; holds: ApplicationStatus[] }> = [
+  { key: 'DRAFT', label: 'To apply', holds: ['DRAFT'] },
+  { key: 'APPLIED', label: 'Applied', holds: ['APPLIED'] },
+  { key: 'SCREENING', label: 'Screening', holds: ['SCREENING'] },
+  { key: 'INTERVIEWING', label: 'Interviewing', holds: ['INTERVIEWING'] },
+  { key: 'OFFER', label: 'Offer', holds: ['OFFER', 'ACCEPTED'] },
+  { key: 'REJECTED', label: 'Closed', holds: ['REJECTED', 'WITHDRAWN', 'GHOSTED'] },
+];
+const TONE: Record<string, 'secondary' | 'default' | 'success' | 'warning' | 'outline'> = {
+  DRAFT: 'outline', APPLIED: 'secondary', SCREENING: 'secondary', INTERVIEWING: 'default', OFFER: 'success', ACCEPTED: 'success', REJECTED: 'outline', WITHDRAWN: 'outline', GHOSTED: 'outline',
 };
 
 export default function ApplicationsPage() {
@@ -33,226 +43,201 @@ function Tracker() {
   const api = useApi();
   const { ready } = useToken();
   const qc = useQueryClient();
+  const router = useRouter();
   const params = useSearchParams();
-  const [view, setView] = useState<'board' | 'table'>('board');
+  const [view, setView] = useState<'board' | 'list'>(params.get('status') ? 'list' : 'board');
+  // Cards can't be dragged by touch, so phones start with the list.
+  useEffect(() => {
+    if (window.matchMedia('(max-width: 639px)').matches) setView('list');
+  }, []);
   const [status, setStatus] = useState(params.get('status') ?? '');
   const [q, setQ] = useState('');
-  const [showForm, setShowForm] = useState(false);
-  const [editing, setEditing] = useState<Application | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [dragged, setDragged] = useState<string | null>(null);
+  const [over, setOver] = useState<string | null>(null);
+  const openId = params.get('open');
 
-  const qs = new URLSearchParams({ ...(status ? { status } : {}), ...(q ? { q } : {}) });
-  const { data } = useQuery({ queryKey: ['applications', qs.toString()], queryFn: () => api<Application[]>(`/applications?${qs}`), enabled: ready });
+  const list = useQuery({ queryKey: ['applications'], queryFn: () => api<Application[]>('/applications'), enabled: ready });
+  const term = q.trim().toLowerCase();
+  const all = list.data ?? [];
+  const shown = all.filter((a) => (view === 'board' || !status || a.status === status) && (!term || `${a.company} ${a.role}`.toLowerCase().includes(term)));
+  const selected = openId ? all.find((a) => a.id === openId) ?? null : null;
+  const show = (id: string | null) => router.replace(id ? `/applications?open=${id}` : '/applications', { scroll: false });
 
-  const invalidate = () => {
-    qc.invalidateQueries({ queryKey: ['applications'] });
-    qc.invalidateQueries({ queryKey: ['dashboard'] });
-  };
-  const create = useMutation({
-    mutationFn: (body: Record<string, unknown>) => api('/applications', { method: 'POST', body: JSON.stringify(body) }),
-    onSuccess: () => (invalidate(), setShowForm(false), toast.success('Application added')),
-    onError: (e) => toast.error((e as Error).message),
+  const move = useMutation({
+    mutationFn: ({ id, to }: { id: string; to: ApplicationStatus }) => api(`/applications/${id}`, { method: 'PATCH', body: JSON.stringify({ status: to }) }),
+    onMutate: async ({ id, to }) => {
+      await qc.cancelQueries({ queryKey: ['applications'] });
+      const before = qc.getQueryData<Application[]>(['applications']);
+      qc.setQueryData<Application[]>(['applications'], (x) => x?.map((a) => (a.id === id ? { ...a, status: to } : a)));
+      return { before };
+    },
+    onError: (e, _v, ctx) => {
+      qc.setQueryData(['applications'], ctx?.before);
+      toast.error((e as Error).message);
+    },
+    onSettled: () => ['applications', 'dashboard'].forEach((k) => qc.invalidateQueries({ queryKey: [k] })),
   });
-  const update = useMutation({
-    mutationFn: ({ id, body }: { id: string; body: Record<string, unknown> }) => api(`/applications/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
-    onSuccess: () => (invalidate(), setEditing(null)),
-    onError: (e) => toast.error((e as Error).message),
-  });
-  const remove = useMutation({
-    mutationFn: (id: string) => api(`/applications/${id}`, { method: 'DELETE' }),
-    onSuccess: invalidate,
-  });
-  const addInterview = useMutation({
-    mutationFn: ({ id, body }: { id: string; body: Record<string, unknown> }) => api(`/applications/${id}/interviews`, { method: 'POST', body: JSON.stringify(body) }),
-    onSuccess: () => (invalidate(), toast.success('Interview scheduled')),
-    onError: (e) => toast.error((e as Error).message),
-  });
-
-  function submit(e: React.FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    const f = Object.fromEntries(new FormData(e.currentTarget)) as Record<string, string>;
-    const body = Object.fromEntries(Object.entries(f).filter(([, v]) => v !== ''));
-    if (editing) update.mutate({ id: editing.id, body });
-    else create.mutate(body);
-  }
 
   return (
     <>
       <PageHeader
-        title="Application tracker"
-        description="Every application, interview and follow-up in one place."
+        title="Applications"
+        description="Drag a card, or open it, to change its status. Add interviews, notes and follow-ups inside."
         actions={
-          <>
-            <Button variant="outline" size="icon" onClick={() => setView(view === 'board' ? 'table' : 'board')} title="Toggle view">
-              {view === 'board' ? <Table2 /> : <LayoutGrid />}
-            </Button>
-            <Button onClick={() => (setEditing(null), setShowForm(!showForm))}>
-              <Plus /> Add application
-            </Button>
-          </>
+          <Button onClick={() => setAdding(true)}>
+            <Plus /> Add application
+          </Button>
         }
       />
 
-      {(showForm || editing) && (
-        <Card className="mb-6">
-          <CardHeader>
-            <CardTitle className="text-base">{editing ? `Edit · ${editing.company}` : 'New application'}</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <form key={editing?.id ?? 'new'} onSubmit={submit} className="grid gap-3 sm:grid-cols-3">
-              <Field label="Company" name="company" required defaultValue={editing?.company} />
-              <Field label="Role" name="role" required defaultValue={editing?.role} />
-              <div className="space-y-1">
-                <Label>Source</Label>
-                <NativeSelect name="source" defaultValue={editing?.source ?? 'LINKEDIN'}>
-                  {['LINKEDIN', 'NAUKRI', 'INDEED', 'WELLFOUND', 'INSTAHYRE', 'HIRIST', 'FOUNDIT', 'CAREER_PAGE', 'REFERRAL', 'MANUAL'].map((s) => (
-                    <option key={s}>{s}</option>
-                  ))}
-                </NativeSelect>
-              </div>
-              <div className="space-y-1">
-                <Label>Status</Label>
-                <NativeSelect name="status" defaultValue={editing?.status ?? 'APPLIED'}>
-                  {APPLICATION_STATUSES.map((s) => (
-                    <option key={s}>{s}</option>
-                  ))}
-                </NativeSelect>
-              </div>
-              <Field label="Applied date" name="appliedAt" type="date" defaultValue={editing?.appliedAt?.slice(0, 10)} />
-              <Field label="Follow-up date" name="followUpAt" type="date" defaultValue={editing?.followUpAt?.slice(0, 10)} />
-              <Field label="Recruiter name" name="recruiterName" defaultValue={editing?.recruiterName ?? ''} />
-              <Field label="Recruiter email" name="recruiterEmail" type="email" defaultValue={editing?.recruiterEmail ?? ''} />
-              <Field label="Job URL" name="jobUrl" type="url" defaultValue={editing?.jobUrl ?? ''} />
-              <div className="space-y-1 sm:col-span-3">
-                <Label>Notes</Label>
-                <Textarea name="notes" rows={3} defaultValue={editing?.notes ?? ''} />
-              </div>
-              <div className="flex gap-2 sm:col-span-3">
-                <Button type="submit" disabled={create.isPending || update.isPending}>
-                  Save
-                </Button>
-                <Button type="button" variant="ghost" onClick={() => (setShowForm(false), setEditing(null))}>
-                  Cancel
-                </Button>
-              </div>
-            </form>
-          </CardContent>
-        </Card>
-      )}
+      <ApplicationSheet app={selected} open={adding || !!selected} onClose={() => (setAdding(false), selected && show(null))} />
 
-      <div className="mb-4 flex flex-col gap-2 sm:flex-row">
-        <Input placeholder="Search company or role" value={q} onChange={(e) => setQ(e.target.value)} className="sm:max-w-xs" />
-        <NativeSelect value={status} onChange={(e) => setStatus(e.target.value)} className="sm:max-w-[200px]">
-          <option value="">All statuses</option>
-          {APPLICATION_STATUSES.map((s) => (
-            <option key={s}>{s}</option>
-          ))}
-        </NativeSelect>
-      </div>
-
-      {data && data.length === 0 && <EmptyState title="Nothing tracked yet" description="Add applications manually, or click “Track application” on any job match." />}
-
-      {data && data.length > 0 && view === 'board' && (
-        <div className="grid gap-4 overflow-x-auto pb-4 md:grid-cols-3 xl:grid-cols-6">
-          {BOARD.map((col) => (
-            <div key={col} className="min-w-[220px] rounded-lg bg-secondary/50 p-3">
-              <p className="mb-3 flex items-center justify-between text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                {col} <span>{data.filter((a) => a.status === col).length}</span>
-              </p>
-              <div className="space-y-2">
-                {data
-                  .filter((a) => a.status === col)
-                  .map((a) => (
-                    <Card key={a.id} className="cursor-pointer" onClick={() => (setShowForm(false), setEditing(a))}>
-                      <CardContent className="space-y-2 p-3">
-                        <p className="text-sm font-semibold leading-tight">{a.role}</p>
-                        <p className="text-xs text-muted-foreground">{a.company}</p>
-                        <div className="flex flex-wrap gap-1">
-                          {a.matchScore != null && <Badge variant="secondary">{a.matchScore}%</Badge>}
-                          {a.followUpAt && new Date(a.followUpAt) <= new Date() && <Badge variant="warning">Follow up</Badge>}
-                          {a.interviews.length > 0 && <Badge variant="outline">{a.interviews.length} interview(s)</Badge>}
-                        </div>
-                        <NativeSelect
-                          className="h-8 text-xs"
-                          value={a.status}
-                          onClick={(e) => e.stopPropagation()}
-                          onChange={(e) => update.mutate({ id: a.id, body: { status: e.target.value } })}
-                        >
-                          {APPLICATION_STATUSES.map((s) => (
-                            <option key={s}>{s}</option>
-                          ))}
-                        </NativeSelect>
-                      </CardContent>
-                    </Card>
-                  ))}
-              </div>
-            </div>
+      {list.error && !list.data && <ErrorState error={list.error} onRetry={() => list.refetch()} />}
+      {!list.data && !list.error && (
+        <div className="grid gap-4 md:grid-cols-3 xl:grid-cols-6">
+          {COLUMNS.map((c) => (
+            <Skeleton key={c.key} className="h-64" />
           ))}
         </div>
       )}
 
-      {data && data.length > 0 && view === 'table' && (
-        <Card>
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead className="border-b bg-secondary/50 text-left text-xs uppercase text-muted-foreground">
-                <tr>
-                  {['Company', 'Role', 'Source', 'Applied', 'Status', 'Follow-up', 'Recruiter', ''].map((h) => (
-                    <th key={h} className="px-4 py-3 font-medium">{h}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {data.map((a) => (
-                  <tr key={a.id} className="border-b last:border-0 hover:bg-secondary/30">
-                    <td className="px-4 py-3 font-medium">{a.company}</td>
-                    <td className="px-4 py-3">{a.role}</td>
-                    <td className="px-4 py-3">{a.source}</td>
-                    <td className="px-4 py-3">{formatDate(a.appliedAt)}</td>
-                    <td className="px-4 py-3">
-                      <Badge variant={TONE[a.status]}>{a.status}</Badge>
-                    </td>
-                    <td className="px-4 py-3">{formatDate(a.followUpAt)}</td>
-                    <td className="px-4 py-3">{a.recruiterName ?? '—'}</td>
-                    <td className="flex gap-1 px-4 py-3">
-                      {a.jobUrl && (
-                        <Button size="icon" variant="ghost" asChild>
-                          <a href={a.jobUrl} target="_blank" rel="noopener noreferrer">
-                            <ExternalLink />
-                          </a>
-                        </Button>
-                      )}
-                      <Button
-                        size="icon"
-                        variant="ghost"
-                        title="Schedule interview"
-                        onClick={() => {
-                          const when = prompt('Interview date & time (YYYY-MM-DD HH:MM)');
-                          const round = when && prompt('Round name (e.g. Technical 1)');
-                          if (when && round) addInterview.mutate({ id: a.id, body: { round, scheduledAt: new Date(when.replace(' ', 'T')).toISOString() } });
-                        }}
-                      >
-                        <CalendarPlus />
-                      </Button>
-                      <Button size="icon" variant="ghost" title="Delete" onClick={() => confirm('Delete this application?') && remove.mutate(a.id)}>
-                        <Trash2 />
-                      </Button>
-                    </td>
-                  </tr>
+      {list.data && !all.length && (
+        <EmptyState
+          icon={ClipboardList}
+          title="Track your first application"
+          description="Use “Track application” on any job, or add one you already sent. We’ll remind you when it’s time to follow up."
+          action={
+            <>
+              <Button onClick={() => setAdding(true)}>Add application</Button>
+              <Button variant="outline" asChild>
+                <Link href="/jobs">Browse jobs</Link>
+              </Button>
+            </>
+          }
+        />
+      )}
+
+      {all.length > 0 && (
+        <>
+          <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center">
+            <Input type="search" aria-label="Search applications" placeholder="Company or role" value={q} onChange={(e) => setQ(e.target.value)} className="bg-card sm:max-w-xs" />
+            {view === 'list' && (
+              <NativeSelect aria-label="Status" value={status} onChange={(e) => setStatus(e.target.value)} className="sm:max-w-[180px]">
+                <option value="">All statuses</option>
+                {APPLICATION_STATUSES.map((s) => (
+                  <option key={s} value={s}>
+                    {STATUS_LABEL[s]}
+                  </option>
                 ))}
-              </tbody>
-            </table>
+              </NativeSelect>
+            )}
+            <div className="flex rounded-md border bg-card p-0.5 sm:ml-auto" role="group" aria-label="View">
+              {([['board', 'Board', Columns3], ['list', 'List', List]] as const).map(([v, label, Icon]) => (
+                <Button key={v} size="sm" variant={view === v ? 'secondary' : 'ghost'} aria-pressed={view === v} onClick={() => setView(v)} className="flex-1">
+                  <Icon /> {label}
+                </Button>
+              ))}
+            </div>
           </div>
-        </Card>
+
+          {view === 'board' ? (
+            <div className="-mx-4 flex snap-x gap-3 overflow-x-auto px-4 pb-4 sm:-mx-8 sm:px-8 xl:mx-0 xl:grid xl:grid-cols-6 xl:px-0">
+              {COLUMNS.map((col) => {
+                const cards = shown.filter((a) => col.holds.includes(a.status));
+                return (
+                  <section
+                    key={col.key}
+                    aria-label={col.label}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setOver(col.key);
+                    }}
+                    onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node) && setOver(null)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const a = all.find((x) => x.id === dragged);
+                      if (a && !col.holds.includes(a.status)) move.mutate({ id: a.id, to: col.key });
+                      setOver(null);
+                      setDragged(null);
+                    }}
+                    className={cn('min-h-[220px] w-64 shrink-0 snap-start rounded-lg bg-secondary/60 p-2 ring-primary transition-shadow duration-150 xl:w-auto', dragged && over === col.key && 'bg-accent ring-2')}
+                  >
+                    <h2 className="flex items-center justify-between px-1.5 pb-2 pt-1 text-sm font-medium">
+                      {col.label} <span className="tnum text-muted-foreground">{cards.length}</span>
+                    </h2>
+                    <ul className="space-y-2">
+                      {cards.map((a) => {
+                        const next = a.interviews.find((i) => new Date(i.scheduledAt) > new Date());
+                        return (
+                          <li
+                            key={a.id}
+                            draggable
+                            onDragStart={(e) => {
+                              e.dataTransfer.effectAllowed = 'move';
+                              e.dataTransfer.setData('text/plain', a.id);
+                              setDragged(a.id);
+                            }}
+                            onDragEnd={() => (setDragged(null), setOver(null))}
+                            className={cn('cursor-grab rounded-lg border bg-card p-3 transition-[box-shadow,border-color,opacity] duration-200 hover:border-primary/40 hover:shadow-lift active:cursor-grabbing', dragged === a.id && 'opacity-40')}
+                          >
+                            {/* Not a <button>: Firefox never starts a drag from inside one. */}
+                            <div
+                              role="button"
+                              tabIndex={0}
+                              onClick={() => show(a.id)}
+                              onKeyDown={(e) => {
+                                if (e.key !== 'Enter' && e.key !== ' ') return;
+                                e.preventDefault();
+                                show(a.id);
+                              }}
+                              className="w-full rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                              <span className="block text-sm font-medium leading-snug">{a.role}</span>
+                              <span className="block text-xs text-muted-foreground">{a.company}</span>
+                            </div>
+                            {(a.matchScore != null || followUpDue(a) || next || !col.holds.slice(0, 1).includes(a.status)) && (
+                              <div className="mt-2 flex flex-wrap gap-1">
+                                {a.status !== col.key && <Badge variant={TONE[a.status]}>{STATUS_LABEL[a.status]}</Badge>}
+                                {a.matchScore != null && <Badge variant="secondary">{a.matchScore} match</Badge>}
+                                {followUpDue(a) && (
+                                  <Badge variant="warning">
+                                    <MailWarning className="mr-1 h-3 w-3" /> Follow up
+                                  </Badge>
+                                )}
+                                {next && (
+                                  <Badge variant="outline">
+                                    <CalendarClock className="mr-1 h-3 w-3" /> {formatDateTime(next.scheduledAt)}
+                                  </Badge>
+                                )}
+                              </div>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </section>
+                );
+              })}
+            </div>
+          ) : shown.length ? (
+            <Card className="divide-y overflow-hidden">
+              {shown.map((a) => (
+                <button key={a.id} type="button" onClick={() => show(a.id)} className="grid w-full grid-cols-[1fr_auto] items-center gap-x-4 gap-y-1 px-4 py-3 text-left text-sm transition-colors hover:bg-secondary/60 focus-visible:bg-secondary focus-visible:outline-none sm:grid-cols-[1.6fr_auto_8rem_9rem]">
+                  <span className="min-w-0">
+                    <span className="block truncate font-medium">{a.role}</span>
+                    <span className="block truncate text-muted-foreground">{a.company}</span>
+                  </span>
+                  <Badge variant={TONE[a.status]}>{STATUS_LABEL[a.status]}</Badge>
+                  <span className="text-muted-foreground">{a.appliedAt ? `Applied ${formatDate(a.appliedAt)}` : 'Not applied'}</span>
+                  <span className={followUpDue(a) ? 'font-medium text-warning' : 'text-muted-foreground'}>{a.followUpAt ? `Follow up ${formatDate(a.followUpAt)}` : ''}</span>
+                </button>
+              ))}
+            </Card>
+          ) : (
+            <EmptyState title="No applications match" description="Clear the search or pick another status." />
+          )}
+        </>
       )}
     </>
-  );
-}
-
-function Field({ label, ...props }: { label: string } & React.InputHTMLAttributes<HTMLInputElement>) {
-  return (
-    <div className="space-y-1">
-      <Label htmlFor={props.name}>{label}</Label>
-      <Input id={props.name} {...props} />
-    </div>
   );
 }

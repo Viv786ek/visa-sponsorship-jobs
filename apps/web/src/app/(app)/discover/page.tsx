@@ -1,28 +1,30 @@
 'use client';
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, ArrowRight, CheckCircle2, ClipboardPaste, FileText, Linkedin, Loader2, Plus, Radar, RotateCcw, UploadCloud, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, ClipboardPaste, FileText, Linkedin, Loader2, Plus, SearchX, UploadCloud, X } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { CountryPicker } from '@/components/app/country-picker';
 import { JobCard } from '@/components/app/job-card';
-import { PageHeader } from '@/components/app/shared';
+import { CountUp, EmptyState, ErrorState, JobListSkeleton, PageHeader } from '@/components/app/shared';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input, Label, NativeSelect, Textarea } from '@/components/ui/input';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useApi, useToken } from '@/lib/api';
+import { writeFilters } from '@/lib/saved-filters';
+import { LOCAL_MODE } from '@/lib/session';
 import type { FeedResponse, Resume } from '@/lib/types';
-import { cn } from '@/lib/utils';
+import { cn, MODE_LABEL, monthYear } from '@/lib/utils';
 
 type Step = 'source' | 'profile' | 'questions' | 'results';
 const STEPS: Array<[Step, string]> = [
-  ['source', 'Your profile'],
+  ['source', 'Resume'],
   ['profile', 'Review'],
-  ['questions', 'Five quick ones'],
-  ['results', 'Discover'],
+  ['questions', 'Preferences'],
+  ['results', 'Matches'],
 ];
 
 interface Prefs {
@@ -45,7 +47,7 @@ interface ParsedView {
   fullName?: string | null;
   headline?: string | null;
   location?: string | null;
-  experience: Array<{ title: string; company: string; startDate?: string | null; current: boolean }>;
+  experience: Array<{ title: string; company: string; startDate?: string | null; endDate?: string | null; current: boolean }>;
 }
 interface SourcesResponse {
   generatedAt?: string;
@@ -57,15 +59,41 @@ interface SourcesResponse {
 
 const LINKEDIN_URL = /^https?:\/\/([a-z]{2,3}\.)?linkedin\.com\/in\/[\w\-%]+\/?/i;
 
+const stepInUrl = () => STEPS.find(([s]) => `#${s}` === window.location.hash)?.[0];
+
 export default function DiscoverPage() {
   const api = useApi();
   const { ready } = useToken();
   const qc = useQueryClient();
-  const [step, setStep] = useState<Step>('source');
+  const [step, showStep] = useState<Step>('source');
+  // The step lives in the address, so refresh keeps your place and the browser's Back button goes one step back.
+  const setStep = (s: Step) => {
+    showStep(s);
+    if (stepInUrl() !== s) window.history.pushState(null, '', `#${s}`);
+  };
 
   const profile = useQuery({ queryKey: ['profile'], queryFn: () => api<ProfileResponse>('/profile'), enabled: ready });
-  const resumes = useQuery({ queryKey: ['resumes'], queryFn: () => api<Resume[]>('/resumes'), enabled: ready });
-  const activeId = resumes.data?.find((r) => (r as Resume & { active?: boolean }).active)?.id ?? resumes.data?.[0]?.id;
+  const resumes = useQuery({
+    queryKey: ['resumes'],
+    queryFn: () => api<Resume[]>('/resumes'),
+    enabled: ready,
+    refetchInterval: (q) => (q.state.data?.some((r) => r.status === 'PARSING' || r.status === 'UPLOADED') ? 1500 : false),
+  });
+  const activeId = resumes.data?.find((r) => r.active)?.id ?? resumes.data?.[0]?.id;
+
+  // The server reads resumes in the background: wait for the one just added, then move on.
+  const [pendingId, setPendingId] = useState<string | null>(null);
+  const pending = pendingId ? resumes.data?.find((r) => r.id === pendingId) : undefined;
+  useEffect(() => {
+    if (!pending || pending.status === 'PARSING' || pending.status === 'UPLOADED') return;
+    setPendingId(null);
+    if (pending.status === 'FAILED') {
+      toast.error(pending.errorMessage ?? 'We could not read that file. Try another format, or paste the text.');
+      return;
+    }
+    // Refresh first, so the review step starts from the new profile and not the previous one.
+    void Promise.all(['profile', 'resume', 'feed', 'dashboard', 'insights', 'discover-results'].map((k) => qc.invalidateQueries({ queryKey: [k] }))).then(() => setStep('profile'));
+  }, [pending, qc]);
   const active = useQuery({ queryKey: ['resume', activeId], queryFn: () => api<Resume>(`/resumes/${activeId}`), enabled: ready && !!activeId });
 
   // Returning users who finished discovery land on their results.
@@ -73,54 +101,71 @@ export default function DiscoverPage() {
   useEffect(() => {
     if (initialised || !profile.data) return;
     setInitialised(true);
-    if (profile.data.profile && profile.data.preferences?.discoveryCompletedAt) setStep('results');
+    if (!profile.data.profile?.skills.length) return;
+    showStep(stepInUrl() ?? (profile.data.preferences?.discoveryCompletedAt ? 'results' : 'profile'));
   }, [profile.data, initialised]);
+  useEffect(() => {
+    const back = () => showStep(stepInUrl() ?? 'source');
+    window.addEventListener('popstate', back);
+    return () => window.removeEventListener('popstate', back);
+  }, []);
 
   const refresh = () => ['profile', 'resumes', 'resume', 'feed', 'dashboard', 'insights', 'discover-results'].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
   const idx = STEPS.findIndex(([s]) => s === step);
-  const hasProfile = !!profile.data?.profile;
+  const hasProfile = !!profile.data?.profile?.skills.length;
 
   return (
     <>
       <PageHeader
-        title="AI Job Discovery"
-        description="Give us your profile once. We read it, ask five quick questions, and match you against every job in our live index, with the reasons for each match."
+        title="Find your matches"
+        description="Add your resume, check what we read, and tell us where you can work. Every open job is then scored for you."
       />
 
-      <ol className="mb-6 grid grid-cols-4 gap-2 text-xs sm:text-sm">
-        {STEPS.map(([s, label], i) => (
-          <li key={s}>
+      <ol className="mb-8 grid grid-cols-4">
+        {STEPS.map(([key, label], i) => (
+          <li key={key} className="relative">
+            {i > 0 && (
+              <span aria-hidden className="absolute right-1/2 top-4 h-0.5 w-full bg-border">
+                <span className={cn('block h-full origin-left bg-primary transition-transform duration-500 ease-out', i <= idx ? 'scale-x-100' : 'scale-x-0')} />
+              </span>
+            )}
             <button
               type="button"
               disabled={i > 0 && !hasProfile}
-              onClick={() => setStep(s)}
-              className={cn(
-                'flex w-full items-center gap-2 rounded-md border px-2 py-2 text-left transition-colors disabled:opacity-50',
-                i === idx ? 'border-primary bg-accent text-accent-foreground' : i < idx ? 'bg-card' : 'bg-card text-muted-foreground',
-              )}
+              onClick={() => setStep(key)}
+              aria-current={i === idx ? 'step' : undefined}
+              className="group relative z-10 flex w-full flex-col items-center gap-2 rounded-md text-xs focus-visible:outline-none disabled:cursor-not-allowed sm:text-sm"
             >
-              <span className={cn('flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold', i <= idx ? 'bg-primary text-primary-foreground' : 'bg-secondary')}>
-                {i < idx ? <CheckCircle2 className="h-3.5 w-3.5" /> : i + 1}
+              <span
+                className={cn(
+                  'tnum flex h-8 w-8 items-center justify-center rounded-full border-2 bg-background text-sm font-semibold transition-colors duration-300 group-focus-visible:ring-2 group-focus-visible:ring-ring group-focus-visible:ring-offset-2',
+                  i < idx ? 'border-primary bg-primary text-primary-foreground' : i === idx ? 'border-primary text-primary' : 'border-border text-muted-foreground',
+                )}
+              >
+                {i < idx ? <Check className="h-4 w-4 animate-in zoom-in-50" /> : i + 1}
               </span>
-              <span className="truncate">{label}</span>
+              <span className={i === idx ? 'font-medium' : 'text-muted-foreground'}>{label}</span>
             </button>
           </li>
         ))}
       </ol>
 
+      {profile.error && <ErrorState error={profile.error} onRetry={() => profile.refetch()} />}
+
       {step === 'source' && (
         <SourceStep
           existing={hasProfile ? (active.data?.parsed as ParsedView | undefined)?.fullName ?? 'your current profile' : null}
           linkedinUrl={profile.data?.preferences?.linkedinUrl ?? ''}
-          onDone={() => {
-            refresh();
-            setStep('profile');
+          reading={!!pendingId}
+          onAdded={(r) => {
+            setPendingId(r.id);
+            void qc.invalidateQueries({ queryKey: ['resumes'] });
           }}
           onUseExisting={() => setStep('profile')}
         />
       )}
       {step === 'profile' && profile.data?.profile && (
-        <ProfileStep parsed={active.data?.parsed as ParsedView | undefined} profile={profile.data.profile} onBack={() => setStep('source')} onNext={() => (refresh(), setStep('questions'))} />
+        <ProfileStep key={activeId} parsed={active.data?.parsed as ParsedView | undefined} profile={profile.data.profile} onBack={() => setStep('source')} onNext={() => (refresh(), setStep('questions'))} />
       )}
       {step === 'questions' && profile.data && (
         <QuestionsStep
@@ -139,7 +184,7 @@ export default function DiscoverPage() {
 /* Step 1: profile input                                               */
 /* ------------------------------------------------------------------ */
 
-function SourceStep({ existing, linkedinUrl, onDone, onUseExisting }: { existing: string | null; linkedinUrl: string; onDone: () => void; onUseExisting: () => void }) {
+function SourceStep({ existing, linkedinUrl, reading, onAdded, onUseExisting }: { existing: string | null; linkedinUrl: string; reading: boolean; onAdded: (r: Resume) => void; onUseExisting: () => void }) {
   const api = useApi();
   const fileRef = useRef<HTMLInputElement>(null);
   const [text, setText] = useState('');
@@ -150,15 +195,15 @@ function SourceStep({ existing, linkedinUrl, onDone, onUseExisting }: { existing
     mutationFn: (file: File) => {
       const fd = new FormData();
       fd.append('file', file);
-      return api('/resumes', { method: 'POST', body: fd });
+      return api<Resume>('/resumes', { method: 'POST', body: fd });
     },
-    onSuccess: () => (toast.success('Profile read'), onDone()),
+    onSuccess: onAdded,
     onError: (e) => toast.error((e as Error).message),
   });
   const paste = useMutation({
     mutationFn: () =>
-      api('/resumes/text', { method: 'POST', body: JSON.stringify({ text, source: tab === 'linkedin' ? 'linkedin' : 'paste', linkedinUrl: LINKEDIN_URL.test(url) ? url : undefined }) }),
-    onSuccess: () => (toast.success('Profile read'), onDone()),
+      api<Resume>('/resumes/text', { method: 'POST', body: JSON.stringify({ text, source: tab === 'linkedin' ? 'linkedin' : 'paste', linkedinUrl: LINKEDIN_URL.test(url) ? url : undefined }) }),
+    onSuccess: onAdded,
     onError: (e) => toast.error((e as Error).message),
   });
   const saveUrl = useMutation({
@@ -167,26 +212,27 @@ function SourceStep({ existing, linkedinUrl, onDone, onUseExisting }: { existing
 
   const onFile = (f?: File | null) => {
     if (!f) return;
-    if (!/\.(pdf|docx|txt)$/i.test(f.name)) return toast.error('Upload a PDF, DOCX or TXT file');
+    if (!/\.(pdf|docx|txt)$/i.test(f.name)) return toast.error('Use a PDF, Word (.docx) or text file.');
+    if (f.size > 5 * 1024 * 1024) return toast.error('That file is over 5 MB. Export a smaller one.');
     upload.mutate(f);
   };
-  const busy = upload.isPending || paste.isPending;
+  const busy = upload.isPending || paste.isPending || reading;
 
   return (
     <div className="grid gap-6 lg:grid-cols-3">
       <Card className="lg:col-span-2">
         <CardHeader>
-          <CardTitle>Tell us about you</CardTitle>
-          <CardDescription>Your profile is read in your browser. Nothing is uploaded to a server.</CardDescription>
+          <CardTitle>Add your resume</CardTitle>
+          <CardDescription>{LOCAL_MODE ? 'It is read in your browser and never uploaded.' : 'It is stored in your private account. You can delete it any time.'}</CardDescription>
         </CardHeader>
         <CardContent>
           <Tabs value={tab} onValueChange={setTab}>
             <TabsList className="h-auto flex-wrap">
               <TabsTrigger value="upload">
-                <UploadCloud className="mr-1.5 h-4 w-4" /> Resume or LinkedIn PDF
+                <UploadCloud className="mr-1.5 h-4 w-4" /> Upload a file
               </TabsTrigger>
               <TabsTrigger value="linkedin">
-                <Linkedin className="mr-1.5 h-4 w-4" /> LinkedIn URL
+                <Linkedin className="mr-1.5 h-4 w-4" /> LinkedIn
               </TabsTrigger>
               <TabsTrigger value="paste">
                 <ClipboardPaste className="mr-1.5 h-4 w-4" /> Paste text
@@ -203,10 +249,12 @@ function SourceStep({ existing, linkedinUrl, onDone, onUseExisting }: { existing
                   e.preventDefault();
                   onFile(e.dataTransfer.files?.[0]);
                 }}
-                className="flex w-full flex-col items-center justify-center rounded-lg border-2 border-dashed p-10 text-center hover:bg-secondary"
+                className="flex w-full flex-col items-center justify-center rounded-lg border-2 border-dashed p-10 text-center transition-colors duration-200 hover:border-primary/50 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-progress"
               >
-                {upload.isPending ? <Loader2 className="h-8 w-8 animate-spin text-primary" /> : <FileText className="h-8 w-8 text-primary" />}
-                <p className="mt-3 font-medium">Drop your resume or LinkedIn profile PDF</p>
+                {upload.isPending || reading ? <Loader2 className="h-8 w-8 animate-spin text-primary" /> : <FileText className="h-8 w-8 text-primary" />}
+                <p className="mt-3 font-medium" aria-live="polite">
+                  {upload.isPending ? 'Uploading…' : reading ? 'Reading your resume…' : 'Drop your resume or LinkedIn PDF here, or choose a file'}
+                </p>
                 <p className="text-sm text-muted-foreground">PDF, DOCX or TXT · up to 5 MB</p>
               </button>
               <input ref={fileRef} type="file" accept=".pdf,.docx,.txt" className="hidden" onChange={(e) => onFile(e.target.files?.[0])} />
@@ -235,14 +283,14 @@ function SourceStep({ existing, linkedinUrl, onDone, onUseExisting }: { existing
                 <p className="mt-1 text-muted-foreground">We won’t scrape it. Two ways that take under a minute:</p>
                 <ol className="mt-2 list-decimal space-y-1 pl-5">
                   <li>
-                    On your profile, click <b>More → Save to PDF</b>, then drop that PDF in the <b>Resume or LinkedIn PDF</b> tab.
+                    On your profile, click <b>More → Save to PDF</b>, then drop that PDF in the <b>Upload a file</b> tab.
                   </li>
                   <li>Or copy your headline, About and Experience sections and paste them below.</li>
                 </ol>
               </div>
               <Textarea rows={8} placeholder="Paste your LinkedIn headline, About and Experience…" value={text} onChange={(e) => setText(e.target.value)} />
               <Button onClick={() => paste.mutate()} disabled={busy || text.trim().length < 150}>
-                {paste.isPending && <Loader2 className="animate-spin" />} Read my profile
+                {(paste.isPending || reading) && <Loader2 className="animate-spin" />} Read my profile
               </Button>
             </TabsContent>
 
@@ -251,7 +299,7 @@ function SourceStep({ existing, linkedinUrl, onDone, onUseExisting }: { existing
               <div className="flex items-center justify-between">
                 <span className="text-xs text-muted-foreground">{text.trim().length < 150 ? `${150 - text.trim().length} more characters needed` : 'Ready'}</span>
                 <Button onClick={() => paste.mutate()} disabled={busy || text.trim().length < 150}>
-                  {paste.isPending && <Loader2 className="animate-spin" />} Read my profile
+                  {(paste.isPending || reading) && <Loader2 className="animate-spin" />} Read my profile
                 </Button>
               </div>
             </TabsContent>
@@ -278,9 +326,9 @@ function SourceStep({ existing, linkedinUrl, onDone, onUseExisting }: { existing
             <CardTitle className="text-base">What happens next</CardTitle>
           </CardHeader>
           <CardContent className="space-y-2 text-sm text-muted-foreground">
-            <p>1. We extract your roles, years of experience and skills.</p>
-            <p>2. You confirm them and answer five quick questions.</p>
-            <p>3. Every job in our index (company career pages and job feeds, refreshed every 6 hours) is scored against you, with visa and location checked.</p>
+            <p>We pick out your roles, years of experience and skills.</p>
+            <p>You correct anything we got wrong and tell us where you can work.</p>
+            <p>Every open job is scored for you, with visa and location checked.</p>
           </CardContent>
         </Card>
       </div>
@@ -340,7 +388,7 @@ function ProfileStep({
             <ul className="space-y-0.5 text-muted-foreground">
               {parsed.experience.slice(0, 5).map((e, i) => (
                 <li key={i}>
-                  {e.title} · {e.company} {e.startDate ? `(${e.startDate} – ${e.current ? 'present' : '…'})` : ''}
+                  {e.title} · {e.company} {e.startDate ? `(${monthYear(e.startDate)} – ${e.current ? 'now' : monthYear(e.endDate)})` : ''}
                 </li>
               ))}
             </ul>
@@ -352,7 +400,7 @@ function ProfileStep({
             {skills.map((s) => (
               <span key={s} className="inline-flex items-center gap-1 rounded-full bg-secondary px-2.5 py-1 text-xs">
                 {s}
-                <button type="button" aria-label={`Remove ${s}`} onClick={() => setSkills(skills.filter((x) => x !== s))}>
+                <button type="button" aria-label={`Remove ${s}`} className="-m-1 rounded-full p-1 hover:bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => setSkills(skills.filter((x) => x !== s))}>
                   <X className="h-3 w-3" />
                 </button>
               </span>
@@ -392,7 +440,7 @@ function ProfileStep({
 
 function Choice({ active, onClick, children }: { active: boolean; onClick: () => void; children: React.ReactNode }) {
   return (
-    <Button type="button" size="sm" variant={active ? 'default' : 'outline'} onClick={onClick}>
+    <Button type="button" size="sm" aria-pressed={active} variant={active ? 'default' : 'outline'} onClick={onClick}>
       {children}
     </Button>
   );
@@ -400,6 +448,7 @@ function Choice({ active, onClick, children }: { active: boolean; onClick: () =>
 
 function QuestionsStep({ initial, suggestions, onBack, onNext }: { initial: Partial<Prefs>; suggestions: string[]; onBack: () => void; onNext: () => void }) {
   const api = useApi();
+  const { owner } = useToken();
   const [p, setP] = useState({
     titles: initial.titles ?? [],
     countries: initial.countries ?? [],
@@ -426,15 +475,16 @@ function QuestionsStep({ initial, suggestions, onBack, onNext }: { initial: Part
         }),
       }),
     onSuccess: () => {
-      // Recommended Jobs opens with the same filters.
-      try {
-        window.localStorage.setItem(
-          'job-copilot-filters',
-          JSON.stringify({ countries: p.countries, includeRemote: true, workModes: p.workModes, level: p.experienceLevel, sort: 'score', minScore: '0', visa: p.countries.some((c) => !p.authorizedCountries.includes(c)) ? 'exclude-no' : '' }),
-        );
-      } catch {
-        /* storage blocked */
-      }
+      // Jobs for you opens with the same filters.
+      writeFilters(owner, {
+        countries: p.countries,
+        includeRemote: true,
+        workModes: p.workModes,
+        level: p.experienceLevel,
+        sort: 'score',
+        minScore: '0',
+        visa: p.countries.some((c) => !p.authorizedCountries.includes(c)) ? 'exclude-no' : '',
+      });
       onNext();
     },
     onError: (e) => toast.error((e as Error).message),
@@ -443,17 +493,17 @@ function QuestionsStep({ initial, suggestions, onBack, onNext }: { initial: Part
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Five quick ones</CardTitle>
+        <CardTitle>What are you looking for?</CardTitle>
         <CardDescription>Your answers filter and score every job. Change them any time in Settings.</CardDescription>
       </CardHeader>
       <CardContent className="space-y-6">
         <section className="space-y-2">
-          <h3 className="font-medium">1. Where do you want to work?</h3>
+          <h3 className="font-medium">Where do you want to work?</h3>
           <CountryPicker value={p.countries} onChange={(countries) => set({ countries })} placeholder="Anywhere (leave empty)" />
           <p className="text-xs text-muted-foreground">Remote roles open to these countries are included automatically.</p>
         </section>
         <section className="space-y-2">
-          <h3 className="font-medium">2. Where can you already work without a visa?</h3>
+          <h3 className="font-medium">Where can you already work without a visa?</h3>
           <CountryPicker value={p.authorizedCountries} onChange={(authorizedCountries) => set({ authorizedCountries })} placeholder="Citizenship, PR or a current work visa" showCounts={false} />
           <label className="flex items-center gap-2 text-sm">
             <input type="checkbox" className="h-4 w-4" checked={p.openToRelocation} onChange={(e) => set({ openToRelocation: e.target.checked })} />
@@ -461,7 +511,7 @@ function QuestionsStep({ initial, suggestions, onBack, onNext }: { initial: Part
           </label>
         </section>
         <section className="space-y-2">
-          <h3 className="font-medium">3. How do you want to work?</h3>
+          <h3 className="font-medium">How do you want to work?</h3>
           <div className="flex flex-wrap gap-2">
             {['REMOTE', 'HYBRID', 'ONSITE'].map((m) => (
               <Choice key={m} active={p.workModes.includes(m)} onClick={() => set({ workModes: toggle(p.workModes, m) })}>
@@ -474,7 +524,7 @@ function QuestionsStep({ initial, suggestions, onBack, onNext }: { initial: Part
           </div>
         </section>
         <section className="space-y-2">
-          <h3 className="font-medium">4. What’s next for you?</h3>
+          <h3 className="font-medium">What’s next for you?</h3>
           <div className="flex flex-wrap gap-2">
             {[...new Set([...suggestions, ...p.titles])].map((t) => (
               <Choice key={t} active={p.titles.includes(t)} onClick={() => set({ titles: toggle(p.titles, t).slice(0, 5) })}>
@@ -510,7 +560,7 @@ function QuestionsStep({ initial, suggestions, onBack, onNext }: { initial: Part
           </div>
         </section>
         <section className="space-y-2">
-          <h3 className="font-medium">5. Salary floor (optional)</h3>
+          <h3 className="font-medium">Salary floor (optional)</h3>
           <div className="flex max-w-sm gap-2">
             <NativeSelect className="w-28" value={p.salaryCurrency} onChange={(e) => set({ salaryCurrency: e.target.value })}>
               {['USD', 'EUR', 'GBP', 'INR', 'AED', 'CHF', 'CAD', 'AUD', 'SGD'].map((c) => (
@@ -519,14 +569,14 @@ function QuestionsStep({ initial, suggestions, onBack, onNext }: { initial: Part
             </NativeSelect>
             <Input type="number" min={0} step={5000} placeholder="e.g. 80000" value={p.salaryFloor ?? ''} onChange={(e) => set({ salaryFloor: e.target.value ? Number(e.target.value) : null })} />
           </div>
-          <p className="text-xs text-muted-foreground">Only some postings publish pay; we use this in Career Insights and as an optional filter, not to hide jobs.</p>
+          <p className="text-xs text-muted-foreground">Only some postings publish pay, so this never hides a job.</p>
         </section>
         <div className="flex justify-between">
           <Button variant="ghost" onClick={onBack}>
             <ArrowLeft /> Back
           </Button>
           <Button onClick={() => save.mutate()} disabled={save.isPending}>
-            {save.isPending && <Loader2 className="animate-spin" />} Find my jobs <Radar />
+            {save.isPending && <Loader2 className="animate-spin" />} Find my jobs <ArrowRight />
           </Button>
         </div>
       </CardContent>
@@ -556,98 +606,90 @@ function ResultsStep({ prefs, onRestart, onEdit }: { prefs: Partial<Prefs>; onRe
     [prefs, needsVisa],
   );
   const sources = useQuery({ queryKey: ['sources'], queryFn: () => api<SourcesResponse>('/jobs/sources'), enabled: ready, staleTime: 3_600_000 });
-  const results = useQuery({ queryKey: ['discover-results', params.toString()], queryFn: () => api<FeedResponse>(`/jobs/feed?${params}`), enabled: ready });
+  const results = useQuery({ queryKey: ['discover-results', params.toString()], queryFn: () => api<FeedResponse>(`/jobs/feed?${params}`), enabled: ready, refetchInterval: (q) => (q.state.data?.matching ? 2500 : false) });
+  const strongParams = new URLSearchParams(params);
+  strongParams.set('minScore', '75');
+  strongParams.set('pageSize', '1');
   const strong = useQuery({
     queryKey: ['discover-results', 'strong', params.toString()],
-    queryFn: () => api<FeedResponse>(`/jobs/feed?${params}&minScore=75&pageSize=1`),
+    queryFn: () => api<FeedResponse>(`/jobs/feed?${strongParams}`),
     enabled: ready,
+    refetchInterval: (q) => (q.state.data?.matching ? 2500 : false),
   });
 
-  // Reveal sources one by one while results compute; the counts are the real index counts.
-  const list = (sources.data?.sources ?? []).filter((s) => s.ok && s.jobs > 0).sort((a, b) => b.jobs - a.jobs);
-  const [shown, setShown] = useState(0);
-  useEffect(() => {
-    if (!list.length) return;
-    setShown(0);
-    const t = setInterval(() => setShown((n) => (n >= list.length ? (clearInterval(t), n) : n + 1)), 120);
-    return () => clearInterval(t);
-  }, [list.length]);
-  const scanning = shown < list.length || results.isLoading;
+  const loaded = results.data;
+  const modes = prefs.workModes?.length ? prefs.workModes.map((m) => MODE_LABEL[m]).join(', ') : 'Any work mode';
+
+  if (results.error && !loaded) return <ErrorState error={results.error} onRetry={() => results.refetch()} />;
 
   return (
     <div className="space-y-6">
-      <Card>
-        <CardHeader className="flex flex-row items-start justify-between gap-4 space-y-0">
+      <section className="overflow-hidden rounded-xl bg-ink text-ink-foreground">
+        <div className="grid gap-6 p-6 sm:p-8 lg:grid-cols-[1.4fr_1fr] lg:items-end">
           <div>
-            <CardTitle>{scanning ? 'Searching…' : `Searched ${list.length} sources and ${(sources.data?.companies ?? 0).toLocaleString()} companies`}</CardTitle>
-            <CardDescription>
-              {(sources.data?.totalJobs ?? 0).toLocaleString()} open jobs in the index
-              {sources.data?.generatedAt ? `, refreshed ${new Date(sources.data.generatedAt).toLocaleString()}` : ''}.
-            </CardDescription>
-          </div>
-          <div className="flex gap-2">
-            <Button variant="outline" size="sm" onClick={onEdit}>
-              Edit answers
-            </Button>
-            <Button variant="ghost" size="sm" onClick={onRestart}>
-              <RotateCcw /> New profile
-            </Button>
-          </div>
-        </CardHeader>
-        <CardContent className="flex flex-wrap gap-2">
-          {list.slice(0, Math.max(shown, scanning ? 0 : list.length)).map((s) => (
-            <Badge key={s.source} variant="secondary" className="gap-1">
-              <CheckCircle2 className="h-3 w-3 text-success" /> {s.source.toLowerCase()} · {s.jobs.toLocaleString()}
-            </Badge>
-          ))}
-          {scanning && <Loader2 className="h-4 w-4 animate-spin text-primary" />}
-        </CardContent>
-      </Card>
-
-      {!scanning && results.data && (
-        <>
-          <div className="grid gap-4 sm:grid-cols-3">
-            <Card>
-              <CardContent className="p-5">
-                <p className="text-sm text-muted-foreground">Jobs that fit your answers</p>
-                <p className="mt-1 text-3xl font-bold">{results.data.total.toLocaleString()}</p>
-              </CardContent>
-            </Card>
-            <Card>
-              <CardContent className="p-5">
-                <p className="text-sm text-muted-foreground">Strong matches (75+)</p>
-                <p className="mt-1 text-3xl font-bold">{(strong.data?.total ?? 0).toLocaleString()}</p>
-              </CardContent>
-            </Card>
-            <Card>
-              <CardContent className="p-5">
-                <p className="text-sm text-muted-foreground">Looking for</p>
-                <p className="mt-1 truncate font-medium">{prefs.titles?.join(', ') || 'Roles like your recent ones'}</p>
-                <p className="truncate text-xs text-muted-foreground">
-                  {prefs.countries?.length ? prefs.countries.join(', ') : 'Anywhere'} · {prefs.workModes?.length ? prefs.workModes.join(', ').toLowerCase() : 'any work mode'}
+            {loaded && strong.data ? (
+              <>
+                <p className="font-display text-5xl font-semibold tracking-tight sm:text-6xl">
+                  <CountUp value={strong.data.total} />
                 </p>
-              </CardContent>
-            </Card>
+                <p className="mt-2 text-lg">
+                  strong matches, out of <span className="tnum">{loaded.total.toLocaleString()}</span> jobs that fit your answers
+                </p>
+              </>
+            ) : (
+              <p className="flex items-center gap-3 font-display text-2xl font-semibold">
+                <Loader2 className="h-6 w-6 animate-spin text-stamp" /> Scoring {sources.data?.totalJobs ? sources.data.totalJobs.toLocaleString() : 'open'} jobs for you
+              </p>
+            )}
+            {loaded?.matching && (
+              <p className="mt-2 flex items-center gap-2 text-sm text-ink-muted">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" /> Still scoring, so this number will change
+              </p>
+            )}
           </div>
-
-          <div className="flex items-center justify-between">
-            <h2 className="text-lg font-semibold">Your top matches</h2>
-            <Button asChild variant="outline">
-              <Link href="/jobs">
-                See all in Recommended Jobs <ArrowRight />
-              </Link>
-            </Button>
-          </div>
-          {results.data.items.length ? (
-            <div className="space-y-3">
-              {results.data.items.map((m) => (
-                <JobCard key={m.id} m={m} />
-              ))}
+          <div className="space-y-3 text-sm text-ink-muted lg:text-right">
+            <p>
+              {prefs.titles?.join(', ') || 'Roles like your recent ones'}
+              <br />
+              {prefs.countries?.length ? prefs.countries.join(', ') : 'Anywhere'} · {modes}
+            </p>
+            <div className="flex flex-wrap gap-2 lg:justify-end">
+              <Button size="sm" className="bg-ink-line text-ink-foreground hover:bg-ink-line/80" onClick={onEdit}>
+                Change answers
+              </Button>
+              <Button size="sm" variant="ghost" className="text-ink-foreground hover:bg-ink-raised hover:text-ink-foreground" onClick={onRestart}>
+                Use another resume
+              </Button>
             </div>
-          ) : (
-            <p className="text-sm text-muted-foreground">No jobs fit all your answers yet. Try adding countries, allowing more work modes, or another role.</p>
-          )}
-        </>
+          </div>
+        </div>
+      </section>
+
+      <div className="flex items-center justify-between gap-4">
+        <h2 className="font-display text-xl font-semibold">Your top matches</h2>
+        <Button asChild variant="outline">
+          <Link href="/jobs">
+            See all jobs <ArrowRight />
+          </Link>
+        </Button>
+      </div>
+      {!loaded ? (
+        <JobListSkeleton rows={4} />
+      ) : loaded.items.length ? (
+        <div className="space-y-3">
+          {loaded.items.map((m, i) => (
+            <JobCard key={m.id} m={m} index={i} />
+          ))}
+        </div>
+      ) : (
+        !loaded.matching && (
+          <EmptyState
+            icon={SearchX}
+            title="Nothing fits all your answers yet"
+            description="Add another country, allow more work modes, or try a broader role."
+            action={<Button onClick={onEdit}>Change answers</Button>}
+          />
+        )
       )}
     </div>
   );

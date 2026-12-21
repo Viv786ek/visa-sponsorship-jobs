@@ -1,41 +1,36 @@
 'use client';
 
 import { useQuery } from '@tanstack/react-query';
-import { Database, Github, Lock } from 'lucide-react';
-import { loadIndex } from '@/lib/local/dataset';
+import { useApi, useToken } from '@/lib/api';
 import { LOCAL_MODE } from '@/lib/session';
 
 export const REPO_URL = 'https://github.com/Viv786ek/visa-sponsorship-jobs';
 
-function ago(iso: string) {
+export interface IndexStatus {
+  generatedAt?: string;
+  totalJobs?: number;
+  companies?: number;
+  sources?: Array<{ source: string; ok: boolean; jobs: number }>;
+}
+
+export function ago(iso: string) {
   const h = Math.round((Date.now() - Date.parse(iso)) / 3_600_000);
   return h < 1 ? 'just now' : h < 48 ? `${h}h ago` : `${Math.round(h / 24)}d ago`;
 }
 
+/** One quiet line: how big and how fresh the job index is, and where the user's data lives. */
 export function EditionBanner() {
-  const { data } = useQuery({ queryKey: ['dataset-meta'], queryFn: async () => (await loadIndex()).meta, enabled: LOCAL_MODE, staleTime: Infinity });
-  if (!LOCAL_MODE) return null;
+  const api = useApi();
+  const { ready } = useToken();
+  const { data } = useQuery({ queryKey: ['sources'], queryFn: () => api<IndexStatus>('/jobs/sources'), enabled: ready, staleTime: 600_000 });
+  if (!data?.totalJobs) return <p className="h-5 text-sm text-muted-foreground">{LOCAL_MODE && !data ? 'Loading the job index…' : ''}</p>;
   return (
-    <div className="mb-6 flex flex-col gap-2 rounded-lg border bg-card px-4 py-3 text-sm sm:flex-row sm:items-center sm:justify-between">
-      <p className="flex flex-wrap items-center gap-x-4 gap-y-1 text-muted-foreground">
-        <span className="inline-flex items-center gap-1.5">
-          <Database className="h-3.5 w-3.5 text-primary" />
-          {data ? (
-            <>
-              <b className="text-foreground">{data.totalJobs.toLocaleString()}</b> live jobs · {data.companies.toLocaleString()} companies · {data.countries.length} countries · updated{' '}
-              {ago(data.generatedAt)}
-            </>
-          ) : (
-            'Loading job index…'
-          )}
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <Lock className="h-3.5 w-3.5 text-success" /> Your resume stays in this browser
-        </span>
-      </p>
-      <a className="inline-flex shrink-0 items-center gap-1 font-medium hover:underline" href={REPO_URL} target="_blank" rel="noopener noreferrer">
-        <Github className="h-3.5 w-3.5" /> Source
-      </a>
-    </div>
+    <p className="tnum flex flex-wrap gap-x-2 text-sm text-muted-foreground">
+      <span>
+        <b className="font-medium text-foreground">{data.totalJobs.toLocaleString()}</b> open jobs
+        {data.generatedAt && `, updated ${ago(data.generatedAt)}`}
+      </span>
+      {LOCAL_MODE && <span className="hidden sm:inline">· your resume stays in this browser</span>}
+    </p>
   );
 }
