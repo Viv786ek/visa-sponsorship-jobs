@@ -73,7 +73,7 @@ Full HLD, LLD, sequence diagrams, ER diagram and scaling plan: **[docs/ARCHITECT
 │           └── lib/              API client, types, utils
 ├── packages/shared/              zod schemas, enums, skill taxonomy (used by API + web)
 ├── n8n/workflows/                5 importable workflows
-├── infra/docker-compose.yml      Postgres, Redis, MinIO, n8n
+├── infra/docker-compose.yml      Postgres, Redis, S3 storage, n8n
 ├── .github/workflows/            ci.yml, pages.yml (static demo); render.yaml deploys the full product
 ├── render.yaml                   Render blueprint
 └── docs/                         ARCHITECTURE, API, SETUP, DEPLOYMENT, PRODUCT

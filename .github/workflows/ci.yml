@@ -66,8 +66,9 @@ jobs:
           SMTP_URL: smtp://localhost:2525
           E2E_SMTP_PORT: '2525'
         run: |
-          docker run -d --name minio -p 9000:9000 -e MINIO_ROOT_USER=copilot -e MINIO_ROOT_PASSWORD=copilot-secret \
-            --entrypoint sh minio/minio:RELEASE.2024-10-13T13-34-11Z -c 'mkdir -p /data/job-copilot && minio server /data'
+          docker run -d --name storage -p 9000:9000 -e ROOT_ACCESS_KEY=copilot -e ROOT_SECRET_KEY=copilot-secret \
+            --entrypoint sh versity/versitygw:v1.12.0 -c 'mkdir -p /data/job-copilot && exec versitygw --port :9000 posix /data'
+          timeout 30 sh -c 'until curl -s -o /dev/null http://localhost:9000; do sleep 1; done' || { docker logs storage; exit 1; }
           node dist/main.js > /tmp/api.log 2>&1 &
           timeout 60 sh -c 'until curl -fsS http://localhost:4000/health; do sleep 1; done' || { cat /tmp/api.log; exit 1; }
-          npm run test:e2e || { tail -n 100 /tmp/api.log; exit 1; }
+          npm run test:e2e || { tail -n 100 /tmp/api.log; docker logs --tail 50 storage; exit 1; }
