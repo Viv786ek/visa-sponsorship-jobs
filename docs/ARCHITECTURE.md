@@ -1,4 +1,4 @@
-# VP AI Job Copilot — Architecture & Project Handoff
+# Job Copilot: Architecture & Project Handoff
 
 > **A practical map of what exists today:** product capabilities, runtime components, data flows, AI boundaries, verification, and how to bring the project back up.
 
@@ -9,7 +9,7 @@
 | Persistence | PostgreSQL via Prisma; Redis for queues/cache/quotas; S3-compatible object storage |
 | AI | Optional multi-provider LLM gateway, deterministic fallbacks, optional embeddings |
 | RAG | **Not implemented** |
-| Evals | Unit tests and CI checks exist; **no dedicated LLM evaluation harness** |
+| Evals | Labelled sets for visa detection and match ranking, enforced in CI ([EVALUATION.md](EVALUATION.md)); **no evaluation of LLM-written text** |
 
 ## 1. System map
 
@@ -186,7 +186,7 @@ There **is** an embedding-based feature, but it is narrower and should not be ca
 
 ### Are evals implemented?
 
-**There are automated software tests; there is no dedicated model-quality evaluation system.**
+**Yes for the rule-based core, no for generated text.** Visa detection and match ranking are scored on labelled sets in CI; see [EVALUATION.md](EVALUATION.md). There is no evaluation of LLM output quality.
 
 | Verification today | Evidence |
 |---|---|
