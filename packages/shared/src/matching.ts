@@ -137,6 +137,9 @@ export function titleLevel(title: string): number | null {
   return null;
 }
 
+/** Titles whose job is leading a team. "Product Manager" and "Account Manager" are not: they manage a product or accounts. */
+const LEADS_PEOPLE = /^((senior|sr\.?|group|associate) )?manager\b\s*([,:(–-]|of\b)|\b(engineering|development|software|data|design|it) manager\b/i;
+
 /** Level implied by the candidate's target titles, or by years of experience when those do not say. */
 function candidateLevel(c: CandidateFeatures): number {
   const byYears = c.totalYearsExp < 1.5 ? 1 : c.totalYearsExp < 4.5 ? 2 : c.totalYearsExp < 9 ? 3 : 4;
@@ -303,6 +306,12 @@ export function computeMatch(c: CandidateFeatures, j: JobFeatures): MatchResult 
   if (title < 0.3 && components.requiredSkills < 0.7) score = Math.min(score, 50);
   // A different kind of job is not a strong match, however many tools the two share.
   if (title < 0.5) score = Math.min(score, 65);
+  // Leading a team is a different job from doing the work, unless they asked for it or already do it.
+  const wrongTrack = LEADS_PEOPLE.test(j.title) && !c.targetTitles.some((t) => LEADS_PEOPLE.test(t) || /\b(lead|head|director|vp|chief)\b/i.test(t));
+  if (wrongTrack) {
+    score = Math.min(score, 65);
+    recommendations.push('This role leads a team. Add a manager title to your target roles if you want these to rank higher.');
+  }
   if (knownSkills === 0) score = Math.min(score, 70);
   if (Math.abs(gap) >= 2) score = Math.min(score, Math.abs(gap) >= 3 ? 40 : 60);
 

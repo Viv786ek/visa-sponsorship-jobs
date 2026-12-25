@@ -50,6 +50,9 @@ const CASES: Array<[CandidateFeatures, JobFeatures, boolean]> = [
   [backend, job('Software Engineer Interviewer', 'Remote (Worldwide)', [], { preferredSkills: ['Java', 'C++', 'Go', 'Python'] }), false],
   [backend, job('Backend Engineer', 'Wherever', CORE), false], // no country stated and not remote
   [backend, job('Account Executive', 'Remote (Worldwide)', ['Salesforce']), false],
+  [backend, job('Manager, Backend Engineering Specialists', 'Berlin, Germany', CORE, { visaStatus: 'SPONSORS' }), false], // leads people; they write code
+  [backend, job('Engineering Manager', 'Berlin, Germany', CORE, { visaStatus: 'SPONSORS' }), false],
+  [{ ...backend, targetTitles: ['Engineering Manager'] }, job('Engineering Manager', 'Berlin, Germany', CORE, { visaStatus: 'SPONSORS' }), true],
   [analyst, job('Data Analyst', 'London, UK', ['SQL', 'Tableau', 'Python'], { minYears: 1 }), true],
   [analyst, job('Business Intelligence Analyst', 'Manchester, UK', ['SQL', 'Power BI', 'Excel'], { visaStatus: 'NO_SPONSORSHIP' }), true], // British work rights: the refusal does not matter
   [pm, job('Senior Product Manager', 'Amsterdam, Netherlands', ['SQL', 'Agile'], { visaStatus: 'LIKELY' }), true],
