@@ -192,6 +192,7 @@ function save(s: State) {
 export function resetLocalData() {
   try {
     window.localStorage.removeItem(KEY);
+    window.localStorage.removeItem('job-copilot-sample');
   } catch {
     /* ignore */
   }

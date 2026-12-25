@@ -14,6 +14,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input, Label, NativeSelect, Textarea } from '@/components/ui/input';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useApi, useToken } from '@/lib/api';
+import { addSample, removeSample } from '@/lib/sample-resume';
 import { writeFilters } from '@/lib/saved-filters';
 import { LOCAL_MODE } from '@/lib/session';
 import type { FeedResponse, Resume } from '@/lib/types';
@@ -110,6 +111,24 @@ export default function DiscoverPage() {
     return () => window.removeEventListener('popstate', back);
   }, []);
 
+  // "Try a sample resume" on the landing page. Never replaces a resume that is already here.
+  const sample = useMutation({
+    mutationFn: () => addSample(api),
+    onSuccess: async () => {
+      await Promise.all(['profile', 'resumes', 'resume', 'feed', 'dashboard', 'insights', 'discover-results'].map((k) => qc.invalidateQueries({ queryKey: [k] })));
+      setStep('results');
+    },
+    onError: (e) => toast.error((e as Error).message),
+  });
+  const sampleAsked = useRef(false);
+  useEffect(() => {
+    if (!LOCAL_MODE || sampleAsked.current || !profile.data || !resumes.data) return;
+    if (!new URLSearchParams(window.location.search).has('sample')) return;
+    sampleAsked.current = true;
+    window.history.replaceState(null, '', window.location.pathname + window.location.hash);
+    if (!resumes.data.length) sample.mutate();
+  }, [profile.data, resumes.data, sample]);
+
   const refresh = () => ['profile', 'resumes', 'resume', 'feed', 'dashboard', 'insights', 'discover-results'].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
   const idx = STEPS.findIndex(([s]) => s === step);
   const hasProfile = !!profile.data?.profile?.skills.length;
@@ -157,7 +176,10 @@ export default function DiscoverPage() {
           existing={hasProfile ? (active.data?.parsed as ParsedView | undefined)?.fullName ?? 'your current profile' : null}
           linkedinUrl={profile.data?.preferences?.linkedinUrl ?? ''}
           reading={!!pendingId}
-          onAdded={(r) => {
+          onSample={LOCAL_MODE && !resumes.data?.length ? () => sample.mutate() : undefined}
+          sampleBusy={sample.isPending}
+          onAdded={async (r) => {
+            if (LOCAL_MODE) await removeSample(api);
             setPendingId(r.id);
             void qc.invalidateQueries({ queryKey: ['resumes'] });
           }}
@@ -184,7 +206,7 @@ export default function DiscoverPage() {
 /* Step 1: profile input                                               */
 /* ------------------------------------------------------------------ */
 
-function SourceStep({ existing, linkedinUrl, reading, onAdded, onUseExisting }: { existing: string | null; linkedinUrl: string; reading: boolean; onAdded: (r: Resume) => void; onUseExisting: () => void }) {
+function SourceStep({ existing, linkedinUrl, reading, onAdded, onUseExisting, onSample, sampleBusy }: { existing: string | null; linkedinUrl: string; reading: boolean; onAdded: (r: Resume) => void; onUseExisting: () => void; onSample?: () => void; sampleBusy: boolean }) {
   const api = useApi();
   const fileRef = useRef<HTMLInputElement>(null);
   const [text, setText] = useState('');
@@ -216,7 +238,7 @@ function SourceStep({ existing, linkedinUrl, reading, onAdded, onUseExisting }: 
     if (f.size > 5 * 1024 * 1024) return toast.error('That file is over 5 MB. Export a smaller one.');
     upload.mutate(f);
   };
-  const busy = upload.isPending || paste.isPending || reading;
+  const busy = upload.isPending || paste.isPending || reading || sampleBusy;
 
   return (
     <div className="grid gap-6 lg:grid-cols-3">
@@ -308,6 +330,19 @@ function SourceStep({ existing, linkedinUrl, reading, onAdded, onUseExisting }: 
       </Card>
 
       <div className="space-y-4">
+        {onSample && (
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Just looking?</CardTitle>
+              <CardDescription>See today’s real jobs scored for a made-up backend engineer in India who needs a visa.</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <Button variant="outline" className="w-full" disabled={busy} onClick={onSample}>
+                {sampleBusy && <Loader2 className="animate-spin" />} Use a sample resume
+              </Button>
+            </CardContent>
+          </Card>
+        )}
         {existing && (
           <Card>
             <CardHeader>

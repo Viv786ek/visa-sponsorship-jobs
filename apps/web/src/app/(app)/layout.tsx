@@ -1,5 +1,6 @@
 import { EditionBanner } from '@/components/app/edition-banner';
 import { NotificationBell } from '@/components/app/notifications';
+import { SampleBanner } from '@/components/app/sample-banner';
 import { Sidebar } from '@/components/app/sidebar';
 import { ThemeToggle } from '@/components/app/theme-toggle';
 import { VerifyEmailBanner } from '@/components/app/verify-email-banner';
@@ -30,6 +31,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           </div>
           <WakeNotice />
           <VerifyEmailBanner />
+          <SampleBanner />
           {children}
         </div>
       </main>
