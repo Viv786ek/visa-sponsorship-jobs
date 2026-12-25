@@ -10,6 +10,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/progress';
+import { LOCAL_MODE } from '@/lib/session';
 import { useApi, useToken } from '@/lib/api';
 import { useAppSession } from '@/lib/session';
 import type { DashboardStats, FeedResponse } from '@/lib/types';
@@ -63,7 +64,7 @@ export default function DashboardPage() {
       </>
     );
 
-  if (!s.hasResume) return <FirstRun name={first} tracked={Object.keys(s.pipeline).length > 0} />;
+  if (!s.hasResume) return <FirstRun name={LOCAL_MODE ? undefined : first} tracked={Object.keys(s.pipeline).length > 0} />;
 
   const todo: Array<{ icon: LucideIcon; text: string; detail: string; href: string }> = [
     ...(upcoming.data ?? []).slice(0, 2).map((i) => ({ icon: CalendarClock, text: `${i.round} with ${i.application.company}`, detail: formatDateTime(i.scheduledAt), href: `/applications?open=${i.application.id}` })),
