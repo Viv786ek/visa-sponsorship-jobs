@@ -183,6 +183,8 @@ function load(): State {
 function save(s: State) {
   try {
     window.localStorage.setItem(KEY, JSON.stringify(s));
+    // Browsers announce changes only to other tabs; this keeps the name in the sidebar current in this one.
+    window.dispatchEvent(new Event('storage'));
   } catch {
     throw new LocalError(507, 'Browser storage is full or blocked. Delete old resumes or documents and try again.');
   }
