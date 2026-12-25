@@ -35,7 +35,7 @@ test('mock pipeline produces enriched, de-duplicated jobs', async () => {
 
   const { meta, index, shards, sponsors } = buildDataset(result);
   const employer = sponsors.employers.find((e) => e.company === backend.company)!;
-  assert.ok(employer.countries.includes('DE'));
+  assert.ok(employer.countries.some(([code, roles]) => code === 'DE' && roles === 1));
   assert.match(employer.quote, /visa|sponsor/i, 'the list shows the employer’s own words');
   assert.ok(!sponsors.employers.some((e) => e.company === frontend.company), 'an employer that refuses is not listed');
   assert.equal(meta.totalJobs, 4);

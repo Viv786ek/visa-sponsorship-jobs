@@ -69,7 +69,7 @@ export default function JobsPage() {
     };
     const link = new URLSearchParams(window.location.search);
     const minScore = link.get('minScore');
-    if (link.get('q') || minScore) return start({ q: link.get('q') ?? '', ...(minScore === '75' && { minScore }) });
+    if (link.get('q') || minScore) return start({ q: link.get('q') ?? '', countries: link.get('countries')?.split(',') ?? [], ...(minScore === '75' && { minScore }) });
     const saved = readFilters<Partial<Filters>>(owner);
     if (saved) return start(saved);
     api<{ preferences: { countries?: string[] } | null }>('/profile').then(

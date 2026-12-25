@@ -42,7 +42,8 @@ export interface DatasetDetail {
 export interface SponsoringEmployer {
   company: string;
   roles: number;
-  countries: string[];
+  /** Sponsoring roles per country code, most first. */
+  countries: Array<[code: string, roles: number]>;
   relocation: boolean;
   /** The sentence in one of its postings that offers sponsorship. */
   quote: string;
@@ -63,12 +64,14 @@ export function sponsoringEmployers(jobs: Array<{ company: string; status: strin
     const e = by.get(key) ?? { company: j.company.trim(), roles: 0, countries: [], relocation: false, quote };
     e.roles++;
     e.relocation ||= j.relocation;
-    e.countries = [...new Set([...e.countries, ...j.countries])];
+    const per = new Map(e.countries);
+    for (const c of new Set(j.countries)) per.set(c, (per.get(c) ?? 0) + 1);
+    e.countries = [...per].sort((a, b) => b[1] - a[1]);
     by.set(key, e);
   }
   const employers = [...by.values()].sort((a, b) => b.roles - a.roles || a.company.localeCompare(b.company));
   const counts = new Map<string, number>();
-  for (const e of employers) for (const c of e.countries) counts.set(c, (counts.get(c) ?? 0) + 1);
+  for (const e of employers) for (const [c] of e.countries) counts.set(c, (counts.get(c) ?? 0) + 1);
   return {
     generatedAt,
     countries: [...counts].map(([code, n]) => ({ code, name: countryName(code), employers: n })).sort((a, b) => b.employers - a.employers || a.name.localeCompare(b.name)),
