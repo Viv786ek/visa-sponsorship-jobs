@@ -1,0 +1,23 @@
+name: Wrong visa label or match
+description: A job shows the wrong visa label, or a score that makes no sense
+labels: [accuracy]
+body:
+  - type: input
+    id: url
+    attributes:
+      label: Link to the job posting
+    validations:
+      required: true
+  - type: textarea
+    id: shown
+    attributes:
+      label: What Job Copilot showed
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected, and why
+      description: For a visa label, paste the sentence from the posting. Leave out personal details.
+    validations:
+      required: true
