@@ -63,7 +63,7 @@ flowchart LR
 
 ## Run it
 
-You need Node 22 and Docker.
+You need Node 20 or newer, and Docker.
 
 ```bash
 npm install

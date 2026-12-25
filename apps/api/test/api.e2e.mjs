@@ -132,6 +132,14 @@ test('jobs are collected in the background', async () => {
   assert.ok(stats.countries.length > 0);
 });
 
+test('anyone can list sponsoring employers, each with its own words', async () => {
+  const { status, body } = await call('/public/sponsors');
+  assert.equal(status, 200);
+  assert.ok(body.employers.length > 0);
+  for (const e of body.employers) assert.match(e.quote, /visa|sponsor|permit|immigration|h-?1b/i);
+  assert.ok(body.countries.every((c) => c.employers > 0));
+});
+
 test('without a resume jobs are listed unscored', async () => {
   const { body } = await call('/jobs/feed?sort=recent', { token: alice.token });
   assert.equal(body.hasProfile, false);
