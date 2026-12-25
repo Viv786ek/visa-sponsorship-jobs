@@ -28,6 +28,7 @@ import {
   type EnrichedJob,
   type RawJob,
   type SponsorRegisters,
+  sponsoringEmployers,
 } from '@copilot/connectors';
 import { createHash } from 'crypto';
 import { readFile } from 'fs/promises';
@@ -671,6 +672,17 @@ export class JobsService implements OnApplicationBootstrap {
   }
 
   /** Country facets from live data plus the full ISO list for the selector. */
+  sponsors() {
+    return this.cache.wrap('jobs:sponsors', 600, async () => {
+      const rows = await this.prisma.job.findMany({
+        where: { isActive: true, ownerId: null, visaStatus: 'SPONSORS' },
+        select: { companyName: true, visaStatus: true, visaEvidence: true, countries: true, relocation: true },
+      });
+      const { generatedAt } = await this.sourcesStatus();
+      return sponsoringEmployers(rows.map((r) => ({ company: r.companyName, status: r.visaStatus, evidence: r.visaEvidence, countries: r.countries, relocation: r.relocation })), generatedAt ? String(generatedAt) : null);
+    });
+  }
+
   countries() {
     return this.cache.wrap('jobs:countries', 600, async () => {
       const rows = await this.prisma.$queryRaw<Array<{ code: string; count: bigint }>>`

@@ -28,12 +28,13 @@ async function main() {
   log(`first-seen state: ${firstSeen.size} known jobs`);
   const result = await harvest({ boards, maxAgeDays: Number(arg('--max-age', '60')), log, firstSeen });
   if (stateFile) writeFileSync(stateFile, JSON.stringify(Object.fromEntries(result.jobs.map((j) => [j.id, j.firstSeenDay]))));
-  const { meta, index, shards } = buildDataset(result);
+  const { meta, index, shards, sponsors } = buildDataset(result);
 
   rmSync(outDir, { recursive: true, force: true });
   mkdirSync(join(outDir, 'jobs'), { recursive: true });
   writeFileSync(join(outDir, 'meta.json'), JSON.stringify(meta));
   writeFileSync(join(outDir, 'index.json'), JSON.stringify(index));
+  writeFileSync(join(outDir, 'sponsors.json'), JSON.stringify(sponsors));
   for (const [shard, data] of shards) writeFileSync(join(outDir, 'jobs', `${shard}.json`), JSON.stringify(data));
 
   // Complete records, one per line, for servers that import jobs instead of collecting them (JOB_FEED_URL).

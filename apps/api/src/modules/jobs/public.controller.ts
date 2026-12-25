@@ -15,4 +15,11 @@ export class PublicStatsController {
     const [index, countries] = await Promise.all([this.jobs.sourcesStatus(), this.jobs.countries()]);
     return { generatedAt: index.generatedAt ?? null, totalJobs: index.totalJobs, companies: index.companies, countries: countries.withJobs };
   }
+
+  /** Employers whose open postings offer visa sponsorship, with the sentence that says so. */
+  @Public()
+  @Get('sponsors')
+  sponsors() {
+    return this.jobs.sponsors();
+  }
 }

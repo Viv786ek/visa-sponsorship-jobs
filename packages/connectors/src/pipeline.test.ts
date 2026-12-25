@@ -33,7 +33,11 @@ test('mock pipeline produces enriched, de-duplicated jobs', async () => {
   assert.deepEqual(byTitle('Data Engineer').countries, ['AE']);
   assert.equal(byTitle('Data Engineer').visa.relocation, true);
 
-  const { meta, index, shards } = buildDataset(result);
+  const { meta, index, shards, sponsors } = buildDataset(result);
+  const employer = sponsors.employers.find((e) => e.company === backend.company)!;
+  assert.ok(employer.countries.includes('DE'));
+  assert.match(employer.quote, /visa|sponsor/i, 'the list shows the employer’s own words');
+  assert.ok(!sponsors.employers.some((e) => e.company === frontend.company), 'an employer that refuses is not listed');
   assert.equal(meta.totalJobs, 4);
   const row = index.rows.find((r) => r[1] === 'Full Stack Developer')!;
   assert.deepEqual([row[17], row[18], row[19]], [90000, 120000, 'USD'], 'salary columns');

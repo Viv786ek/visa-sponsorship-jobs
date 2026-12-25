@@ -39,6 +39,43 @@ export interface DatasetDetail {
   alsoOn: Array<{ source: string; url: string }>;
 }
 
+export interface SponsoringEmployer {
+  company: string;
+  roles: number;
+  countries: string[];
+  relocation: boolean;
+  /** The sentence in one of its postings that offers sponsorship. */
+  quote: string;
+}
+export interface SponsorList {
+  generatedAt: string | null;
+  countries: Array<{ code: string; name: string; employers: number }>;
+  employers: SponsoringEmployer[];
+}
+
+/** Employers with an open posting that offers sponsorship in its own words. A sponsor register alone is not enough. */
+export function sponsoringEmployers(jobs: Array<{ company: string; status: string; evidence: string[]; countries: string[]; relocation: boolean }>, generatedAt: string | null): SponsorList {
+  const by = new Map<string, SponsoringEmployer>();
+  for (const j of jobs) {
+    const quote = j.evidence.find((e) => /visa|sponsor|permit|immigration|h-?1b/i.test(e) && !/\bregister of\b/i.test(e));
+    if (j.status !== 'SPONSORS' || !quote) continue;
+    const key = j.company.trim().toLowerCase();
+    const e = by.get(key) ?? { company: j.company.trim(), roles: 0, countries: [], relocation: false, quote };
+    e.roles++;
+    e.relocation ||= j.relocation;
+    e.countries = [...new Set([...e.countries, ...j.countries])];
+    by.set(key, e);
+  }
+  const employers = [...by.values()].sort((a, b) => b.roles - a.roles || a.company.localeCompare(b.company));
+  const counts = new Map<string, number>();
+  for (const e of employers) for (const c of e.countries) counts.set(c, (counts.get(c) ?? 0) + 1);
+  return {
+    generatedAt,
+    countries: [...counts].map(([code, n]) => ({ code, name: countryName(code), employers: n })).sort((a, b) => b.employers - a.employers || a.name.localeCompare(b.name)),
+    employers,
+  };
+}
+
 export function buildDataset(result: HarvestResult, opts: { maxDescription?: number } = {}) {
   const companies: string[] = [];
   const cIdx = new Map<string, number>();
@@ -104,7 +141,8 @@ export function buildDataset(result: HarvestResult, opts: { maxDescription?: num
     countries: [...countryCounts.entries()].map(([code, count]) => ({ code, name: countryName(code), count })).sort((a, b) => b.count - a.count),
     columns: INDEX_COLUMNS,
   };
-  return { meta, index, shards };
+  const sponsors = sponsoringEmployers(result.jobs.map((j) => ({ company: j.company, status: j.visa.status, evidence: j.visa.evidence, countries: j.countries, relocation: j.visa.relocation })), result.finishedAt);
+  return { meta, index, shards, sponsors };
 }
 
 function toDetail(j: EnrichedJob, maxDescription: number): DatasetDetail {
