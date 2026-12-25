@@ -31,6 +31,12 @@ export function SiteFooter() {
       <div className="container flex flex-col gap-4 py-8 text-sm text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
         <p>© {new Date().getFullYear()} Job Copilot</p>
         <nav aria-label="Footer" className="flex flex-wrap gap-5">
+          <Link className="hover:text-foreground" href="/sponsors">
+            Sponsoring employers
+          </Link>
+          <Link className="hover:text-foreground" href="/accuracy">
+            Accuracy
+          </Link>
           <Link className="hover:text-foreground" href="/privacy">
             Privacy
           </Link>

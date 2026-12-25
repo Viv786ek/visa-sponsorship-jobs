@@ -64,6 +64,11 @@ export default function Landing() {
                   Match my resume <ArrowRight className="transition-transform duration-200 group-hover:translate-x-0.5" />
                 </Link>
               </Button>
+              {LOCAL && (
+                <Button size="lg" variant="outline" asChild className="border-ink-line bg-transparent text-ink-foreground hover:bg-ink-raised hover:text-ink-foreground">
+                  <Link href="/discover?sample=1">Try a sample resume</Link>
+                </Button>
+              )}
               <p className="text-sm text-ink-muted">{LOCAL ? 'Free, and no account needed' : 'Free to use'}</p>
             </div>
             <svg viewBox="0 0 480 90" className="mt-12 hidden w-full max-w-lg text-stamp sm:block" aria-hidden>
@@ -123,7 +128,21 @@ export default function Landing() {
           </div>
         </section>
 
-        <section className="container grid gap-10 py-20 lg:grid-cols-[1fr_1.6fr]">
+        <section className="container grid gap-10 py-20 md:grid-cols-2">
+          {[
+            { href: '/sponsors', title: 'Employers sponsoring now', body: 'Every company whose open postings offer visa sponsorship, with the sentence that says so. Filter by country.' },
+            { href: '/accuracy', title: 'How often we get it right', body: 'We checked our visa labels against real postings read one by one. See the results, including the mistakes.' },
+          ].map((l) => (
+            <Link key={l.href} href={l.href} className="group border-t-2 border-foreground pt-5">
+              <h2 className="flex items-center gap-2 font-display text-2xl font-semibold tracking-tight">
+                {l.title} <ArrowRight className="h-5 w-5 transition-transform duration-200 group-hover:translate-x-1" />
+              </h2>
+              <p className="mt-2 max-w-md text-muted-foreground">{l.body}</p>
+            </Link>
+          ))}
+        </section>
+
+        <section className="container grid gap-10 border-t py-20 lg:grid-cols-[1fr_1.6fr]">
           <h2 className="font-display text-3xl font-semibold tracking-tight sm:text-4xl">Questions people ask first</h2>
           <div className="divide-y border-y">
             {FAQ.map(([q, a]) => (

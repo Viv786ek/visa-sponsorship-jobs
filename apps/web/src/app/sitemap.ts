@@ -4,7 +4,7 @@ import { SITE_URL } from '@/lib/site';
 export const dynamic = 'force-static';
 
 // Public entry points worth indexing. Submit <SITE_URL>/sitemap.xml in Google Search Console.
-const PATHS = ['/', '/discover/', '/jobs/', '/insights/', '/register/', '/privacy/', '/terms/'];
+const PATHS = ['/', '/discover/', '/jobs/', '/insights/', '/sponsors/', '/accuracy/', '/register/', '/privacy/', '/terms/'];
 
 export default function sitemap(): MetadataRoute.Sitemap {
   if (!SITE_URL) return [];
