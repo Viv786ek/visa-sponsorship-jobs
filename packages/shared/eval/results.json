@@ -1,0 +1,46 @@
+{
+  "dev": {
+    "postings": 206,
+    "correct": 204,
+    "labels": {
+      "sponsors": {
+        "labelled": 20,
+        "precision": 1,
+        "recall": 1
+      },
+      "refuses": {
+        "labelled": 107,
+        "precision": 1,
+        "recall": 0.981
+      },
+      "silent": {
+        "labelled": 79,
+        "precision": 0.975,
+        "recall": 1
+      }
+    },
+    "refusalsShownAsSponsoring": 0
+  },
+  "test": {
+    "postings": 209,
+    "correct": 196,
+    "labels": {
+      "sponsors": {
+        "labelled": 22,
+        "precision": 1,
+        "recall": 0.818
+      },
+      "refuses": {
+        "labelled": 84,
+        "precision": 0.987,
+        "recall": 0.905
+      },
+      "silent": {
+        "labelled": 103,
+        "precision": 0.895,
+        "recall": 0.99
+      }
+    },
+    "refusalsShownAsSponsoring": 0
+  }
+}

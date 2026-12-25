@@ -1,9 +1,11 @@
 /**
  * Visa sponsorship & relocation intelligence.
  *
- * Rule-based NLP over the job text: weighted intent patterns, explicit negations,
- * work-authorization restrictions and visa-programme detection, combined into a
- * status + 0–100 confidence with the evidence sentences that produced it.
+ * Reads the posting sentence by sentence: refusals win over offers, offers win over a general
+ * "must be authorized to work", and sentences that use the same words about something else
+ * (executive sponsors, Visa and Mastercard, equal-opportunity text) are skipped. The result is a
+ * status + 0–100 confidence with the sentences that produced it.
+ * Accuracy is measured on labelled real postings: packages/shared/eval, docs/EVALUATION.md.
  * Official sponsor registers (UK Home Office, NL IND) add an independent signal.
  */
 
@@ -45,6 +47,14 @@ const POSITIVE: Rule[] = [
   { re: /\b(tss|482|subclass 482|186 visa|skilled employer sponsored)\b/i, weight: 45, label: 'Australia TSS/482' },
   { re: /\baccredited employer work visa\b|\baewv\b/i, weight: 50, label: 'NZ AEWV' },
   { re: /\b(l-?1|o-?1|tn visa|e-?3)\b[^.]{0,30}\b(sponsor|support)/i, weight: 45, label: 'US Work Visa' },
+  { re: /\bsponsor(s|ing)? (your |a |the )?((us|uk|uae|eu|work|employment|international|dutch|german) ){0,2}(visas?|work authori[sz]ation|work permits?|(international )?(candidates|applicants|talent))\b/i, weight: 55 },
+  { re: /\b(will|can|happy to|able to|open to|willing to) sponsor(ing)?\b/i, weight: 50 },
+  { re: /^(full |us |uk |h-?1b |work )?visa (& relocation )?sponsorship\b/i, weight: 55 },
+  { re: /\bvisa sponsorship\b[^.]{0,30}\b(where|when|if|for) (applicable|necessary|needed|required|eligible)/i, weight: 55 },
+  { re: /\bvisa sponsorship (&|and) relocation|relocation[^.]{0,40}\b(and|&|including)[^.]{0,25}\bvisas?\b/i, weight: 50 },
+  { re: /\b(open to|happy to|we) support(ing)? (your |work |h-?1b )?visas?\b/i, weight: 50 },
+  { re: /\bneed a visa\?/i, weight: 40 },
+  { re: /\b(tech visa|recogni[sz]ed sponsor|licen[sc]ed sponsor)\b/i, weight: 50 },
   { re: /\bopen to (international|global|overseas) (candidates|applicants|talent)/i, weight: 20 },
 ];
 
@@ -55,17 +65,38 @@ const RELOCATION: RegExp[] = [
   /\brelocation (is )?(available|offered|possible)/i,
 ];
 
-const NEGATIVE: Rule[] = [
-  { re: /\b(no|not|unable to|cannot|can['’]?t|do not|don['’]?t|does not|will not|won['’]?t|are not able to)\b[^.]{0,40}\b(offer|provide|sponsor|support)\b[^.]{0,40}\b(visa|sponsorship|work permit|immigration)/i, weight: -80 },
-  { re: /\b(visa )?sponsorship (is )?(not|un)(available|offered|provided|possible)/i, weight: -80 },
-  { re: /without (the need for |requiring )?(current or future |any )?(visa |employer )?sponsorship/i, weight: -80 },
-  { re: /\bno (visa )?sponsorship\b/i, weight: -80 },
-  { re: /\b(us|u\.s\.) citizens? (only|required)\b|\bmust be a (us|u\.s\.) citizen\b/i, weight: -70 },
-  { re: /\b(active |current )?(security|government|ts\/sci|secret) clearance (is )?required\b/i, weight: -50 },
-  { re: /\bmust (already )?(be |have )(legally )?(authori[sz]ed|eligible|permitted|the (legal )?right) to work in\b/i, weight: -45 },
-  { re: /\bright to work in the (uk|united kingdom|eu|us|uae)\b[^.]{0,30}\b(required|essential|needed|mandatory)/i, weight: -45 },
-  { re: /\b(eu|uk|us) (work permit|citizenship|passport) (is )?(required|mandatory)/i, weight: -45 },
+/** The employer says no, or only citizens and permanent residents may apply. Outweighs any offer in the posting. */
+const REFUSAL: RegExp[] = [
+  // "We are unable to sponsor…", "we don't offer visa sponsorship", "will not now or in the future sponsor…"
+  /\b(no|not|unable|cannot|never|without|nor|\w+n['’]t)\b[^.!?]{0,90}\bsponsor(s|ship|ing|ed)?\b/i,
+  // "Visa sponsorship is not available", "sponsorship and support are not provided", "sponsorship: unavailable"
+  /\bsponsorship\b[^.!?,]{0,60}\b(not|unavailable|never|\w+n['’]t)\b/i,
+  /\b(no|not|unable|cannot|\w+n['’]t)\b[^.!?]{0,40}\b(offer|provide|support|include|give)\b[^.!?]{0,30}\bvisas?\b/i,
+  /\bno h-?1b\b/i,
+  /\b(must|only|restricted to|restricts hiring to|limited to|status:?)(?=\W)[^.!?]{0,40}\b(citizens?|citizenship|permanent residents?|green card)\b/i,
+  /\bcitizens?( or [\w ]{0,30}residents?)? only\b/i,
+  /\b(citizenship|permanent residency)\b[^.!?]{0,60}\brequired\b|\brequires?\b[^.!?]{0,20}\bcitizenship\b/i,
 ];
+
+/** The posting expects people to have the right to work already. An explicit offer to sponsor outweighs it. */
+const EXPECTS_RIGHTS: RegExp[] = [
+  /\b(authori[sz]ed|eligible|entitled|permitted) to work\b(?! from)/i,
+  /\b(right|eligibility|authori[sz]ation|permission) to work\b/i,
+  /\b(valid|unrestricted|existing|active|full) (\w+ ){0,3}(work (permit|visa|authori[sz]ation)|right to work)\b/i,
+  /\b(security|government|ts\/sci|secret) clearance (is )?required\b/i,
+];
+
+/** Sentences that use the same words about something else. */
+const UNRELATED =
+  /regardless of|\bworkday\b|payroll|without regard|discriminat|equal (employment )?opportunit|\bmaster ?card\b|e-verify|form i-9|(executive|event|state|company|employer|sponsor)[- ]sponsor(ed|ship)? (benefit|event|health|medical|life|401|retirement|insurance|actor|threat)|export (licen[sc]e|control|laws?)/i;
+/** Verifying documents after an offer says nothing about who may apply. */
+const VERIFICATION = /\b(verif(y|ies|ication)|proof|confirm(ation)?|contingent|conditional|posters?|notice)\b|\(english/i;
+/** Work the job involves, such as an HR role that runs the immigration programme, is not a benefit of the job. */
+const DUTY = /\b(manag(e|ing)|own|coordinat\w+|process(ing)?|handl\w+|prepar\w+|experience|guid(e|ing)|lead|run|partner|plan(ning)?|knowledge|arrang(e|ing)|requirements|applications)\b/i;
+/** Who a requirement is about, which tells it apart from work on the same subject. */
+const APPLICANT = /\b(you|your|must|applicants?|candidates?|require[ds]?|need(ed)?|authori[sz](ed|ation) to work|legal(ly)?|valid)\b/i;
+/** "We can't sponsor every role or every candidate" follows an offer; it does not withdraw it. */
+const CAVEAT = /\b(every|all) (single )?(role|candidate|case|position|applicant)|\bguarantee\b/i;
 
 const AUTH_COUNTRY: Array<[RegExp, string]> = [
   [/\b(authori[sz]ed|eligible|right) to work in the (us|u\.s\.|united states)/i, 'US'],
@@ -77,16 +108,10 @@ const AUTH_COUNTRY: Array<[RegExp, string]> = [
 
 function sentences(text: string): string[] {
   return text
-    .replace(/\s+/g, ' ')
-    .split(/(?<=[.!?])\s+|\n+|•/)
-    .map((s) => s.trim())
-    .filter((s) => s.length > 10);
-}
-
-/** The single line of the posting that says it, when bullets without full stops ran together into one long sentence. */
-function quote(sentence: string, lines: string[], re: RegExp) {
-  const line = lines.find((l) => re.test(l) && sentence.includes(l)) ?? sentence;
-  return line.length > 220 ? `${line.slice(0, 217)}…` : line;
+    .split(/\n+|•/)
+    .flatMap((line) => line.replace(/\s+/g, ' ').split(/(?<=[.!?])\s+/))
+    .map((s) => s.replace(/^[\s*·–—-]+/, '').trim())
+    .filter((s) => s.length > 7);
 }
 
 export function assessVisa(text: string, opts: { sponsorRegister?: string | null } = {}): VisaAssessment {
@@ -94,38 +119,42 @@ export function assessVisa(text: string, opts: { sponsorRegister?: string | null
   const visaTypes = new Set<string>();
   const evidence: string[] = [];
   const requires = new Set<string>();
-  let negative = false;
+  let refused = false;
+  let offered = false;
+  let expectsRights = false;
   let relocation = false;
 
-  const lines = text.split(/\n+/).map((l) => l.replace(/\s+/g, ' ').replace(/^ ?[-*•] /, '').trim()).filter(Boolean);
-  for (const s of sentences(text)) {
-    let hit: RegExp | null = null;
-    for (const r of NEGATIVE) {
-      if (r.re.test(s)) {
-        score += r.weight;
-        negative = negative || r.weight <= -70;
-        hit = r.re;
-        break;
-      }
-    }
-    if (!hit) {
+  // "U.S." would otherwise end a sentence in the middle.
+  const clean = text.replace(/\bU\.\s?S\.(\s?A\.)?/g, 'US').replace(/\b(e\.g|i\.e|ex|incl)\. ?/gi, '$1 ').replace(/\bnot limited to\b/gi, '');
+  for (const s of sentences(clean)) {
+    if (UNRELATED.test(s)) continue;
+    let hit = false;
+    if (REFUSAL.some((re) => re.test(s)) && !CAVEAT.test(s)) {
+      refused = true;
+      hit = true;
+    } else {
       for (const r of POSITIVE) {
-        if (r.re.test(s)) {
-          score += r.weight;
-          if (r.label) visaTypes.add(r.label);
-          hit ??= r.re;
-        }
+        if (!r.re.test(s) || DUTY.test(s)) continue;
+        score += r.weight;
+        offered = offered || r.weight >= 40;
+        if (r.label) visaTypes.add(r.label);
+        hit = true;
+      }
+      if (!hit && !VERIFICATION.test(s) && (!DUTY.test(s) || APPLICANT.test(s)) && EXPECTS_RIGHTS.some((re) => re.test(s))) {
+        expectsRights = true;
+        hit = true;
       }
     }
-    const moves = RELOCATION.find((re) => re.test(s));
-    if (moves) {
+    if (RELOCATION.some((re) => re.test(s)) && !/\b(no|not|unable|without)\b/i.test(s)) {
       relocation = true;
       score += 15;
-      hit ??= moves;
+      hit = true;
     }
     for (const [re, cc] of AUTH_COUNTRY) if (re.test(s)) requires.add(cc);
-    if (hit && evidence.length < 4) evidence.push(quote(s, lines, hit));
+    if (hit && evidence.length < 4) evidence.push(s.length > 220 ? `${s.slice(0, 217)}…` : s);
   }
+  const negative = refused || (expectsRights && !offered);
+  if (negative) score = refused ? -80 : -45;
 
   if (opts.sponsorRegister && !negative) {
     score += 30;
@@ -133,10 +162,9 @@ export function assessVisa(text: string, opts: { sponsorRegister?: string | null
   }
 
   let status: VisaStatus;
-  if (negative && score < 30) status = 'NO_SPONSORSHIP';
+  if (negative) status = 'NO_SPONSORSHIP';
   else if (score >= 50) status = 'SPONSORS';
   else if (score >= 25) status = 'LIKELY';
-  else if (score < -20) status = 'NO_SPONSORSHIP';
   else status = 'UNKNOWN';
 
   const confidence =

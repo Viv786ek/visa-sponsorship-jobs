@@ -49,6 +49,20 @@ describe('assessVisa', () => {
   it('ignores unrelated uses of “sponsor”', () => {
     expect(assessVisa('We sponsor a local hackathon every year.').status).toBe('UNKNOWN');
   });
+  it.each([
+    ['Visa sponsorship is not available for this role.', 'NO_SPONSORSHIP'],
+    ['This position is not eligible for immigration sponsorship.', 'NO_SPONSORSHIP'],
+    ['Must be a US Citizen or Green Card holder.', 'NO_SPONSORSHIP'],
+    ['Full right to work in the UK.', 'NO_SPONSORSHIP'],
+    ['We offer visa sponsorship.\nYou will need the right to work in the UK before you start.', 'SPONSORS'],
+    ['Visa: Will sponsor.', 'SPONSORS'],
+    ['We sponsor visas! However, we cannot sponsor every role or every candidate.', 'SPONSORS'],
+    ['All candidates are considered without regard to race, religion, citizenship or immigration status.', 'UNKNOWN'],
+    ['Experience with Visa and Mastercard dispute rules. Build trust with executive sponsors.', 'UNKNOWN'],
+    ['A project quietly losing sponsorship, or an architecture that will not scale.', 'UNKNOWN'],
+  ])('%s → %s', (text, status) => {
+    expect(assessVisa(text).status).toBe(status);
+  });
   it('uses official registers as a signal', () => {
     expect(assessVisa('Great team.', { sponsorRegister: 'UK Home Office register of licensed sponsors' }).status).toBe('LIKELY');
   });
