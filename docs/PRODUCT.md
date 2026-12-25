@@ -3,7 +3,6 @@
 ## Positioning
 **"The honest AI job copilot."** Competitors (resume rewriters, auto-apply bots) either fabricate or spam. We tailor truthfully, show our work (match breakdown, ATS before/after, guardrail log), and keep the human in the loop for every submission.
 
-Name options if you rebrand: **Tailr**, **HireLoop**, **Applyly**, **OfferPath**.
 
 ## Personas
 | Persona | Main job-to-be-done | Key screens |
