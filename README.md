@@ -1,117 +1,92 @@
-# Visa Sponsorship Jobs: AI Job Copilot
+# Job Copilot
 
-Free AI job search for **visa sponsorship jobs**, **remote jobs** and **relocation jobs** worldwide (UK, US, Germany, Netherlands, UAE, Australia, Canada and more). **AI-Powered Job Application Automation Platform** — discover matching jobs, analyze job descriptions, tailor resumes honestly for ATS, generate cover letters and recruiter outreach, prepare for interviews, and track every application.
+**Find the jobs that can actually sponsor your visa.** Job Copilot collects open roles from public company career boards, reads what each posting says about visas, and scores every job against your resume and your right to work.
 
-![stack](https://img.shields.io/badge/Next.js-15-black) ![stack](https://img.shields.io/badge/NestJS-10-e0234e) ![stack](https://img.shields.io/badge/PostgreSQL-Prisma-336791) ![stack](https://img.shields.io/badge/BullMQ-Redis-dc382d) ![stack](https://img.shields.io/badge/AI-OpenAI%20%7C%20Claude%20%7C%20Gemini-6e56cf) ![stack](https://img.shields.io/badge/n8n-workflows-ea4b71)
+[**Open the live demo**](https://viv786ek.github.io/visa-sponsorship-jobs/) · [Try it with a sample resume](https://viv786ek.github.io/visa-sponsorship-jobs/discover/?sample=1) (no sign-up) · [Employers sponsoring now](https://viv786ek.github.io/visa-sponsorship-jobs/sponsors/)
 
-**🔗 Live app: https://viv786ek.github.io/visa-sponsorship-jobs/** — upload your resume and search ~17,000 real openings from 600+ company career boards and 7 job feeds across 130+ countries, refreshed every 6 hours. Runs in your browser: your resume never leaves your device.
+[![CI](https://github.com/Viv786ek/visa-sponsorship-jobs/actions/workflows/ci.yml/badge.svg)](https://github.com/Viv786ek/visa-sponsorship-jobs/actions/workflows/ci.yml) [![Site](https://github.com/Viv786ek/visa-sponsorship-jobs/actions/workflows/pages.yml/badge.svg)](https://github.com/Viv786ek/visa-sponsorship-jobs/actions/workflows/pages.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**New: AI Job Discovery**: drop a resume or your LinkedIn "Save to PDF" export, answer five quick questions, and get explained matches, saved jobs and career insights. Design, competitor analysis, roadmap and free-provider strategy: [docs/JOB_DISCOVERY.md](docs/JOB_DISCOVERY.md).
+![Jobs ranked for a sample candidate, each with a score, a visa label and the reasons](docs/images/matches.jpg)
+
+## The problem
+
+If you need a visa, most job listings are a dead end, and you often find out after applying. Job boards rarely let you filter on sponsorship, and when a posting does mention it, the answer is one sentence near the bottom. Job Copilot reads that sentence for you, shows it as evidence, and ranks jobs by whether you fit *and* could be hired there.
 
 ## What it does
 
-| | Feature | How |
+- **Finds jobs:** about 17,000 open roles from 600+ company career boards and public job feeds, refreshed every six hours.
+- **Reads the visa line:** offers, refuses, or doesn't say, with the quoted sentence. UK and Dutch official sponsor registers add a second signal.
+- **Scores the match:** 0 to 100 from skills, experience, title, location and work rights. The same rules apply to every job, and each reason is shown.
+- **Helps you apply:** tailored resume, cover letter, outreach and interview prep. Code checks remove skills, employers and numbers that aren't in your original resume.
+- **Tracks what happens:** applications, interviews and follow-up reminders.
+
+It never applies on your behalf, and it doesn't scrape LinkedIn, Indeed or Wellfound.
+
+## Does it work?
+
+Visa detection is the feature people would rely on most, so it is measured. On 209 held-out postings from the live index:
+
+| | Before | Now |
 |---|---|---|
-| 1 | **Resume parser** | PDF/DOCX/TXT → text → structured profile (skills, experience, education, projects, certifications). Built-in deterministic parser (no AI needed); LLM extraction when a free Gemini key or local model is configured |
-| 2 | **JD analyzer** | Required/preferred skills, years, ATS keywords, seniority, visa, work mode → match score + missing skills |
-| 3 | **Resume optimizer** | Per-JD tailored resume. **Honesty guardrails in code** strip invented skills, roles, projects and metrics, and show the user what was removed. ATS keyword coverage before → after |
-| 4 | **Cover letters** | Specific, achievement-backed, tone-selectable, DOCX export |
-| 5 | **Recruiter outreach** | LinkedIn connection note, LinkedIn message, email, day-5 and day-12 follow-ups |
-| 6 | **Interview prep** | Technical, behavioral (STAR stories mapped to your resume), system design (scaled to seniority), questions to ask |
-| 7 | **Application tracker** | Kanban + table, status timeline, interviews, follow-up scheduling, auto-ghosting after 3 nudges |
-| ★ | **Job matching engine** | Deterministic, explainable 0–100 score across 6 components + ATS score; GIN-indexed candidate prefilter |
-| ★ | **Job discovery** | 600+ verified company boards on Greenhouse, Lever, Ashby, Workable, SmartRecruiters, Recruitee, Personio (auto-discovered from Y Combinator + curated product companies); RemoteOK, We Work Remotely, Remotive, Himalayas, Jobicy, Arbeitnow, Working Nomads; Adzuna, Jooble, Reed, USAJobs with free keys; any careers page via JSON-LD, Firecrawl or Playwright; paste-import for LinkedIn, Wellfound, Naukri, Bayt |
-| ★ | **Countries & visas** | Every ISO country, detected from free-form locations; remote reach (worldwide / region / country); visa sponsorship detection with confidence, programme (H-1B, Skilled Worker, Blue Card, HSM…), relocation and work-authorization requirements, cross-checked against the UK and Netherlands official sponsor registers |
-| ★ | **Apply kit** | Prefilled application answers, sponsorship statement, cover letter, and an autofill bookmarklet for the employer’s own form; you review and submit |
-| ★ | **Dashboard** | Resume health, ATS improvement, job match, applied, interviews, rejections, response rate, weekly trend, skill gaps |
+| Correct label | 78.5% | **93.8%** |
+| Refusals caught | 61% | **90%** |
+| Sponsorship offers caught | 45% | **82%** |
 
-## Architecture
+The set is small and was labelled in one AI-assisted pass, so treat these as estimates. [Method and limits](docs/EVALUATION.md) · [Same numbers in the product](https://viv786ek.github.io/visa-sponsorship-jobs/accuracy/). CI fails if accuracy drops.
 
-```
-Next.js (Render) ──Bearer JWT──▶ NestJS API (Render) ──▶ PostgreSQL (Neon)
-   Auth.js v5                       │      │                Redis (cache, quotas)
-                                    │      └─enqueue──▶ BullMQ ──▶ NestJS Worker
-                                    ▼                              │  ├─ resume parsing
-                       Files: Postgres, S3 or R2                   │  ├─ job ingestion + dedupe
-                                                                   │  ├─ JD analysis + match fan-out
-              n8n ──x-internal-key──▶ /internal/*                  │  └─ auto-drafts
-              (schedules, digests, follow-ups, email)              ▼
-                                                     AI router: OpenAI → Claude → Gemini
+## How it is built
+
+One codebase ships two editions. The **browser edition** (the live demo) runs the whole product client-side, so a resume never leaves the device. The **server edition** adds accounts, background jobs and email.
+
+```mermaid
+flowchart LR
+  S["Career boards and job feeds"] --> C["connectors<br/>fetch, enrich, de-duplicate"]
+  C -->|"GitHub Actions, every 6 h"| D["Static job index"]
+  D --> B["Browser edition<br/>matching runs on the device"]
+  D -->|"job feed import"| W["Worker<br/>BullMQ"]
+  W --> P[("PostgreSQL")]
+  P --- A["NestJS API"]
+  A --- N["Next.js server edition"]
+  M["shared<br/>visa, matching, guardrails"] -.-> B
+  M -.-> W
+  M -.-> A
+  L["Optional AI: Gemini, OpenAI, Claude or local"] -.-> A
 ```
 
-Full HLD, LLD, sequence diagrams, ER diagram and scaling plan: **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**
+| Decision | Why |
+|---|---|
+| [Rules, not an LLM, for scoring and visa labels](docs/decisions/0001-deterministic-core.md) | Every label can be explained and tested, and scoring 17,000 jobs costs nothing |
+| [One domain package, two editions](docs/decisions/0002-two-editions.md) | The free demo and the hosted product can't drift apart |
+| [The published index feeds the server](docs/decisions/0003-index-as-feed.md) | Import peaked at 249 MB instead of 564 MB, which fits a free 512 MB host |
 
-## Repository structure
+**Stack:** TypeScript, Next.js 15, React 19, NestJS 10, PostgreSQL, Prisma, Redis, BullMQ, Tailwind, GitHub Actions.
 
-```
-.
-├── apps/
-│   ├── api/                      NestJS API + worker
-│   │   ├── prisma/               schema.prisma, migrations, seed
-│   │   └── src/
-│   │       ├── common/           auth guard, decorators, zod pipe, error filter
-│   │       ├── config/           validated env
-│   │       ├── core/             Prisma, Redis cache, S3 storage
-│   │       ├── modules/
-│   │       │   ├── ai/           provider adapters, router, prompts
-│   │       │   ├── matching/     scoring engine (+ tests)
-│   │       │   ├── jobs/         connectors, ingestion, JD analysis, feed
-│   │       │   ├── resumes/      upload, extraction, parsing, health
-│   │       │   ├── documents/    tailoring, guardrails (+ tests), DOCX
-│   │       │   ├── applications/ tracker, interviews, follow-ups
-│   │       │   ├── dashboard/  profile/  auth/  notifications/  internal/  queue/
-│   │       ├── workers/          BullMQ processors
-│   │       ├── main.ts           HTTP entry
-│   │       └── worker.ts         worker entry
-│   └── web/                      Next.js 15 App Router
-│       └── src/
-│           ├── app/(auth)/       login, register
-│           ├── app/(app)/        dashboard, jobs, analyzer, resumes, applications, documents, settings
-│           ├── components/ui/    ShadCN components
-│           ├── components/app/   sidebar, score ring, doc views
-│           ├── auth.ts           Auth.js config
-│           └── lib/              API client, types, utils
-├── packages/shared/              zod schemas, enums, skill taxonomy (used by API + web)
-├── n8n/workflows/                5 importable workflows
-├── infra/docker-compose.yml      Postgres, Redis, S3 storage, n8n
-├── .github/workflows/            ci.yml, pages.yml (static demo); render.yaml deploys the full product
-├── render.yaml                   Render blueprint
-└── docs/                         ARCHITECTURE, API, SETUP, DEPLOYMENT, PRODUCT
-```
+## Run it
 
-## Quick start
+You need Node 22 and Docker.
 
 ```bash
-npm install && npm run build -w @copilot/shared
+npm install
+npm run build -w @copilot/shared && npm run build -w @copilot/connectors
 npm run infra:up
 cp .env.example apps/api/.env && cp .env.example apps/web/.env.local   # then fill in the secrets
-(cd apps/api && npx prisma migrate deploy && npm run prisma:seed)
-npm run dev -w @copilot/api & npm run dev -w @copilot/web
+(cd apps/api && npx prisma migrate deploy)
+npm run dev
 ```
 
-Open http://localhost:3000. Detailed guide: **[docs/SETUP.md](docs/SETUP.md)** · Deploy: **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)** · Launch checklist: **[docs/LAUNCH.md](docs/LAUNCH.md)** · Endpoints: **[docs/API.md](docs/API.md)** · Product/UX: **[docs/PRODUCT.md](docs/PRODUCT.md)**
+Open http://localhost:3000. More in [setup](docs/SETUP.md) and [free hosting on Render and Neon](docs/DEPLOYMENT.md).
 
-## n8n workflows
+```
+apps/web            Next.js app, both editions
+apps/api            NestJS API and background worker
+packages/shared     visa detection, matching, resume parsing, guardrails, evaluation set
+packages/connectors job sources, enrichment, index builder
+```
 
-| # | Workflow | Flow |
-|---|---|---|
-| 01 | Resume Intake | Upload webhook → queue parse → (event) → email candidate |
-| 02 | Scheduled Job Search | Every 6h: search APIs for all users + crawl career pages + RSS → normalize → store; 8am: per-user digest email |
-| 03 | New Job Found | Webhook → analyze JD → score → tailored resume → cover letter → application draft (via API queue) |
-| 04 | Application Tracking | Weekdays: due follow-ups → drafted reminder → mark sent/reschedule (feeds dashboard); status-update webhook |
-| 05 | Notification Router | API events → email by type |
+## Status
 
-## Responsible sourcing
+The browser edition is live. The server edition passes unit and end-to-end tests in CI but is not hosted yet. AI writing is optional and has been tested with mocked providers, not yet with a live key; without one, documents come from templates.
 
-LinkedIn, Naukri, Indeed and similar boards prohibit automated scraping. This product **does not** log in to or crawl them. It uses public APIs and ATS board feeds, plus user-initiated import (URL → the page's public schema.org `JobPosting` data, pasted text, or HTML the user is already viewing). Users apply on the original site.
+[Case study](docs/CASE_STUDY.md) · [Architecture](docs/ARCHITECTURE.md) · [API](docs/API.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
-## Resume bullets (portfolio)
-
-- Built an **AI-powered job application automation platform** (Next.js, NestJS, PostgreSQL, BullMQ, Redis, n8n) that parses resumes, discovers jobs from 10+ sources, and generates tailored resumes, cover letters and recruiter outreach.
-- Designed an **explainable job-matching engine** (skill-alias normalization, experience/title/location fit, embedding similarity) with GIN-indexed candidate prefiltering, scoring every new job against all relevant users in the background.
-- Implemented a **multi-provider LLM gateway** (OpenAI, Claude, Gemini) with automatic failover, zod-validated structured output with self-repair, Redis prompt caching and per-plan quotas.
-- Enforced **AI honesty guardrails** that diff generated resumes against the source and strip fabricated skills, roles and metrics, while lifting ATS keyword coverage.
-- Orchestrated **event-driven workflows** with BullMQ and n8n (scheduled discovery, daily digests, follow-up automation) and shipped CI/CD with GitHub Actions and Render.
-
-## License
-MIT
+MIT licensed.
